@@ -166,6 +166,7 @@ const NOTES_1_2_4: ReleaseNote[] = [
 ];
 
 export const ANDROID_RELEASES: AppRelease[] = [
+  { versionCode: 12, versionName: '1.2.4', notes: NOTES_1_2_4 },
   { versionCode: 11, versionName: '1.2.4', notes: NOTES_1_2_4 },
   { versionCode: 10, versionName: '1.2.3', notes: NOTES_1_2_3 },
   { versionCode: 9, versionName: '1.2.2', notes: NOTES_1_2_2 },
