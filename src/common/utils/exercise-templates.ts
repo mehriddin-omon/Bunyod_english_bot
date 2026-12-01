@@ -39,6 +39,12 @@ export interface ExerciseSettings {
   wordLimit?: 'none' | 'one' | 'one_num' | 'two';
   /** fill_in_blank (forma): forma sarlavhasi */
   formTitle?: string;
+  /** Reading / Listening qolibi: matn sarlavhasi — o'quvchi ilovasida mashq matni (savollar) tepasida (2026-11-28) */
+  textTitle?: string;
+  /** Reading R4 gaplari: `tf` — faqat True / False (Not Given yo'q), aks holda True / False / Not Given (2026-11-28) */
+  tfMode?: 'tf' | 'tfng';
+  /** Listening qolibi: audio matni (transcript) — o'quvchiga «Tekshirish»dan KEYIN ochiladi; «Speaker 1: …» qatorlari (2026-11-28) */
+  transcript?: string;
   /** fill_in_blank (matn): oxirgi bo'sh joydan keyingi matn */
   tail?: string;
   /** word_bank: so'zlar */
@@ -58,8 +64,18 @@ export interface ExerciseSettings {
   pins?: { key: string; x: number; y: number }[];
   /** true_false: rejim */
   mode?: 'tf' | 'tfng' | 'tf_fix';
+  /**
+   * Ko'rinish (faqat ko'rinish — baholashga ta'sir qilmaydi): matching `columns` — so'zlar ustunlarga ajratiladi
+   * (G9 Countable / Uncountable); true_false `tick` — tugmalarda True/False o'rniga ✓ / ✗ (G13).
+   */
+  view?: 'columns' | 'tick';
   /** multiple_choice (Reading R4/R5): qolipning o'z matni — savollar shu matn bo'yicha (bo'sh joyli qismning oxiri — `tail`) */
   passage?: string;
+  /**
+   * Reading matni ovozlashtiriladimi («Ovozlashtirish», 2026-12). Standart — O'CHIQ: teacher har mashqda o'zi yoqadi.
+   * `readingTtsOn` / `readingSpeechText`.
+   */
+  tts?: boolean;
   /** translation: avtomatik (namunalar bo'yicha) yoki teacher qo'lda */
   grading?: 'auto' | 'manual';
   /** Topshiriq matni (word_bank da instructions so'zlar ro'yxati bo'lgani uchun) */
@@ -166,7 +182,8 @@ export function gradeTemplateItem(
   if (ans == null || String(ans).trim() === '') return false;
   const meta = item.meta ?? {};
   // Reading R4: variant tanlash + True / False / Not Given bitta mashqda
-  if (type === 'multiple_choice' && meta.kind === 'tfng') return gradeTemplateItem('true_false', { ...settings, mode: 'tfng' }, item, ans);
+  if (type === 'multiple_choice' && meta.kind === 'tfng')
+    return gradeTemplateItem('true_false', { ...settings, mode: settings.tfMode === 'tf' ? 'tf' : 'tfng' }, item, ans);
   // Reading R5: matndagi bo'sh joy (R1 kabi) + variant tanlash bitta mashqda
   if (type === 'multiple_choice' && meta.kind === 'gap') return gradeTemplateItem('fill_in_blank', { ...settings, layout: 'text' }, item, ans);
 
@@ -243,3 +260,33 @@ export const splitChunks = (s: string) =>
     .split('/')
     .map((x) => x.trim())
     .filter(Boolean);
+
+/**
+ * READING OVOZI (2026-12): qolib mashqining ovozlashtiriladigan matni — o'quvchi ko'radigan matn bilan bir xil:
+ * R4/R5 — `settings.passage`; R1 (bo'sh joyli matn) — elementlar ketma-ket, bo'sh joy o'rnida birinchi to'g'ri javob, oxirida `tail`;
+ * R2/R3 (moslashtirish) — har element matni alohida abzats. Boshqa qoliblar — bo'sh satr (ovozlashtirilmaydi).
+ * Server saqlashda shu matnni gapma-gap yaratadi, ilova shu matnni gapma-gap so'raydi — uchala nusxa BIR XIL.
+ */
+export function readingSpeechText(type: string, settings: ExerciseSettings | null | undefined, items: GradableItem[]): string {
+  if (!settings) return '';
+  if (type === 'multiple_choice') return (settings.passage ?? '').trim();
+  const preset = settings.preset ?? '';
+  if (!preset.startsWith('reading.')) return '';
+  if (type === 'fill_in_blank' && settings.layout === 'text') {
+    const body = items
+      .map((it) => {
+        const gaps = gapAnswersOf(it.itemText, it.correctAnswer, it.meta);
+        let n = 0;
+        return it.itemText.replace(/_{3,}/g, () => (gaps[n++]?.[0] ?? '').trim());
+      })
+      .join('');
+    return (body + (settings.tail ?? '')).trim();
+  }
+  if (type === 'matching') return items.map((it) => it.itemText.trim()).filter(Boolean).join('\n');
+  return '';
+}
+
+/** «Ovozlashtirish» yoqiqmi: standart O'CHIQ — faqat teacher yoqqan mashq (`settings.tts === true`). `type` — keyingi qoidalar uchun */
+export function readingTtsOn(type: string, settings: ExerciseSettings | null | undefined): boolean {
+  return !!type && settings?.tts === true;
+}

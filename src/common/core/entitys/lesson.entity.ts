@@ -2,7 +2,6 @@ import { Column, Entity, ManyToOne, JoinColumn } from 'typeorm';
 import { BaseEntity } from './base.entity';
 import { LessonStatus } from 'src/common/utils/enum';
 import { Unit } from './unit.entity';
-import { Group } from './group.entity';
 
 @Entity({ name: 'lessons' })
 export class Lesson extends BaseEntity {
@@ -11,13 +10,6 @@ export class Lesson extends BaseEntity {
 
   @Column({ type: 'varchar', name: 'cefr_level', nullable: true })
   cefrLevel: string | null;
-
-  @Column({ type: 'uuid', name: 'group_id', nullable: true })
-  groupId: string | null;
-
-  @ManyToOne(() => Group, { nullable: true, onDelete: 'SET NULL' })
-  @JoinColumn({ name: 'group_id' })
-  group: Group | null;
 
   @Column({ type: 'uuid', name: 'unit_id', nullable: true })
   unitId: string | null;

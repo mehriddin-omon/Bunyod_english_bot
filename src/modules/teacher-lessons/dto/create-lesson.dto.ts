@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsNumber, IsUUID } from 'class-validator';
+import { IsString, IsOptional, IsNumber } from 'class-validator';
 
 export class CreateLessonDto {
   @IsString()
@@ -15,8 +15,4 @@ export class CreateLessonDto {
   @IsOptional()
   @IsString()
   cefrLevel?: string | null;
-
-  @IsOptional()
-  @IsUUID()
-  groupId?: string | null;
 }

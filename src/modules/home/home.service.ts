@@ -70,7 +70,9 @@ export class HomeService {
         this.lessonRepo.count({ where: { status: LessonStatus.published } }),
         this.progressRepo.find({ where: { userId, status: LessonProgressStatus.completed } }),
         this.gamificationRepo.findOne({ where: { userId } }),
-        this.unitRepo.find({ where: { status: LessonStatus.published as any }, order: { number: 'ASC' } }),
+        // Bo'lim holati (units.status) hisobga OLINMAYDI: teacher panelda u o'zgartirilmaydi (yangi bo'lim draft bo'lib qoladi),
+        // ilova ro'yxati (GET /sections) ham hamma bo'limni ko'rsatadi — ochiqlik faqat dars holatidan (2026-11-30).
+        this.unitRepo.find({ order: { number: 'ASC' } }),
         this.lessonGatingService.getPublishedLessonOrder(),
         this.coinsEarnedToday(userId),
       ]);
@@ -256,10 +258,8 @@ export class HomeService {
   }
 
   async getCurrentLesson(userId: string) {
-    const units = await this.unitRepo.find({
-      where: { status: LessonStatus.published as any },
-      order: { number: 'ASC' },
-    });
+    // Bo'lim holati hisobga olinmaydi — getPublishedLessonOrder bilan bir xil qoida
+    const units = await this.unitRepo.find({ order: { number: 'ASC' } });
 
     const allLessons = await this.lessonGatingService.getPublishedLessonOrder();
 

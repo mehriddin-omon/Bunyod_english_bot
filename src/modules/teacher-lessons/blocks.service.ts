@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { LESSON_BLOCKS_CACHE } from 'src/modules/lessons/lessons.service';
 import { GrammarContent } from 'src/common/core/entitys/grammar-content.entity';
 import { ReadingContent } from 'src/common/core/entitys/reading-content.entity';
 import { ListeningContent } from 'src/common/core/entitys/listening-content.entity';
@@ -8,14 +9,32 @@ import { ListeningTranscript } from 'src/common/core/entitys/listening-transcrip
 import { QuizContent } from 'src/common/core/entitys/quiz-content.entity';
 import { Exercise } from 'src/common/core/entitys/exercise.entity';
 import { ExerciseItem, ExerciseOption } from 'src/common/core/entitys/exercise-item.entity';
+import { LESSON_VIDEO_SECTIONS, LessonVideo, type LessonVideoSection } from 'src/common/core/entitys/lesson-video.entity';
+import { GRAMMAR_SCREEN_ORDER } from 'src/common/utils/grammar-exercise-order';
+import { LessonSpeakingTask } from 'src/common/core/entitys/lesson-speaking-task.entity';
+import { LessonWritingTask } from 'src/common/core/entitys/lesson-writing-task.entity';
+import {
+  assertKind,
+  defaultItems,
+  mapWritingTask,
+  sanitizeGenre,
+  sanitizeItems,
+  sanitizeText,
+} from 'src/common/utils/writing-task';
+import {
+  assertTaskValid,
+  clampInt,
+  mapSpeakingTask,
+  sanitizeParts,
+  examQuestions,
+} from 'src/common/utils/speaking-task';
+import { mapLessonVideo, parseYoutubeId, sanitizeChapters } from 'src/common/utils/lesson-video';
+import { removeUploadFile } from 'src/common/utils/upload-file';
 import { TeacherLessonsService } from './teacher-lessons.service';
+import { TtsService } from 'src/modules/tts/tts.service';
+import { readingSentences } from 'src/common/utils/reading-sentences';
+import { readingSpeechText, readingTtsOn } from 'src/common/utils/exercise-templates';
 import { QuestionType, QuizExerciseType, StudentAnswerBlockType } from 'src/common/utils/enum';
-
-// "mcq" (frontend) → "multiple_choice" (backend enum) — eski listening savol payloadi uchun
-function toQuestionType(type: string): QuestionType {
-  if (type === 'mcq') return QuestionType.multiple_choice;
-  return (type as QuestionType) ?? QuestionType.multiple_choice;
-}
 
 function fromQuestionType(type: QuestionType | string): string {
   if (type === QuestionType.multiple_choice) return 'mcq';
@@ -55,6 +74,45 @@ export interface SaveExerciseFullDto extends UpdateExerciseDto {
   items: (AddItemDto & { id?: string | null })[];
 }
 
+/** Video blokini saqlash (teacher → Video muharriri) */
+export interface SaveVideoDto {
+  title?: string;
+  description?: string | null;
+  source?: 'upload' | 'youtube';
+  videoUrl?: string | null;
+  durationSeconds?: number | null;
+  thumbnailUrl?: string | null;
+  chapters?: { t: number; label: string }[] | null;
+  /** Qaysi bo'lim ichida ko'rinadi */
+  section?: LessonVideoSection | null;
+  /** Faqat grammar: mashq tushuntirish videosi — mashq kaliti (null — umumiy dars videosi) */
+  exerciseKey?: string | null;
+}
+
+/** Speaking topshirig'ini saqlash (teacher → Speaking muharriri) */
+export interface SaveSpeakingTaskDto {
+  title?: string;
+  kind?: 'questions' | 'monologue' | 'exam';
+  instructions?: string | null;
+  questions?: { q: string; starters?: string[] }[];
+  /** Faqat `exam`: Part 1.1 / 1.2 / 2 / 3 qoliplari (`sanitizeParts`) */
+  parts?: unknown[] | null;
+  /** Faqat `exam`: avval yozib tayyorlanadi (B) yoki yozishsiz (A) */
+  writeFirst?: boolean;
+  hint?: { label: string; chips: { tone: string; text: string }[] } | null;
+  sample?: { title: string; paragraphs: string[] } | null;
+  maxSec?: number;
+  minWords?: number;
+}
+
+/** Writing topshirig'ini saqlash (teacher → Writing tabi) */
+export interface SaveWritingTaskDto {
+  context?: string | null;
+  sourceText?: string | null;
+  genre?: string | null;
+  items?: { no: string; title?: string; prompt?: string; minWords?: number; maxWords?: number; sample?: string | null }[];
+}
+
 /** settings/meta — faqat oddiy JSON obyekt (massiv yoki satr emas) */
 const asObject = (v: unknown): Record<string, any> | null =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, any>) : null;
@@ -83,8 +141,96 @@ export class BlocksService {
     @InjectRepository(ExerciseItem)
     private readonly itemRepo: Repository<ExerciseItem>,
 
+    @InjectRepository(LessonVideo)
+    private readonly videoRepo: Repository<LessonVideo>,
+
+    @InjectRepository(LessonSpeakingTask)
+    private readonly speakingRepo: Repository<LessonSpeakingTask>,
+
+    @InjectRepository(LessonWritingTask)
+    private readonly writingRepo: Repository<LessonWritingTask>,
+
     private readonly lessonsSvc: TeacherLessonsService,
+
+    // Reading ovozi (2026-12): matn saqlanganda gapma-gap «Reading ovozi» bilan fonda yaratiladi
+    private readonly tts: TtsService,
   ) {}
+
+  private readonly logger = new Logger(BlocksService.name);
+
+  /**
+   * Qolib mashqining ovozlashtiriladigan matni (R1 bo'sh joyli matn, R2/R3 matnlar, R4/R5 `passage`) —
+   * «Ovozlashtirish» o'chiq bo'lsa bo'sh. Qoida yagona: `readingSpeechText` / `readingTtsOn` (exercise-templates.ts).
+   */
+  private static speechOf(
+    ex: { exerciseType: string; settings: Record<string, any> | null },
+    items: { itemText: string; correctAnswer: string; meta?: any }[] | null | undefined,
+  ): string {
+    const settings = ex.settings as any;
+    if (!readingTtsOn(ex.exerciseType, settings)) return '';
+    return readingSpeechText(ex.exerciseType, settings, (items ?? []).map((i) => ({ itemText: i.itemText ?? '', correctAnswer: i.correctAnswer ?? '', meta: i.meta ?? null })));
+  }
+
+  /** Reading matnini fonda ovozlashtirish — javobni kutdirmaydi, xato saqlashni to'xtatmaydi */
+  private voiceReadingInBackground(text: string | null | undefined, createdBy: string | null = null): void {
+    const sentences = readingSentences(text);
+    if (!sentences.length || !this.tts.enabled) return;
+    void this.tts
+      .voiceMany(sentences, 'reading', createdBy)
+      .then((r) => {
+        if (r.failed) this.logger.warn(`Reading ovozi: ${r.failed}/${r.total} gap yaratilmadi`);
+      })
+      .catch((err) => this.logger.warn(`Reading ovozi yaratilmadi: ${(err as Error).message}`));
+  }
+
+  /**
+   * «Audioni yaratish» (reading muharriri): darsdagi BARCHA reading matnlari (reading qismlari + R4/R5 qolib matnlari)
+   * joriy «Reading ovozi»da yaratiladi, 4 ta parallel. Bor fayllar keshdan — kredit qayta sarflanmaydi.
+   */
+  async generateReadingAudio(lessonId: string, userId: string | null) {
+    await this.lessonsSvc.verifyLesson(lessonId);
+    if (!this.tts.enabled) throw new BadRequestException('Serverda ElevenLabs kaliti sozlanmagan');
+    const [parts, exercises] = await Promise.all([
+      this.readingRepo.find({ where: { lessonId } }),
+      this.exerciseRepo.find({ where: { lessonId, ownerBlockType: StudentAnswerBlockType.reading }, relations: ['items'] }),
+    ]);
+    const texts = [...parts.map((p) => p.textContent), ...exercises.map((e) => BlocksService.speechOf(e, e.items))]
+      .filter((t) => !!t && !!t.trim());
+    const sentences = [...new Set(texts.flatMap((t) => readingSentences(t)))];
+    const r = await this.tts.voiceMany(sentences, 'reading', userId);
+    return { ...r, texts: texts.length };
+  }
+
+  /** Ro'yxat uchun: Reading mashqida matn bo'lsa «Ovozlashtirish» holati, aks holda null */
+  private static ttsStateOf(e: Exercise): boolean | null {
+    if (e.ownerBlockType !== StudentAnswerBlockType.reading) return null;
+    const settings = e.settings as any;
+    const text = readingSpeechText(e.exerciseType, settings, (e.items ?? []).map((i) => ({ itemText: i.itemText ?? '', correctAnswer: i.correctAnswer ?? '', meta: i.meta ?? null })));
+    return text ? readingTtsOn(e.exerciseType, settings) : null;
+  }
+
+  /**
+   * «Qayta ovozlashtirish» (mashq sahifasi): shu mashq matni joriy «Reading ovozi»da QAYTA yaratiladi
+   * (bor fayl ham — yomon chiqqan ovozni tuzatish uchun). Saqlangan holat bo'yicha ishlaydi.
+   */
+  async revoiceExercise(lessonId: string, blockId: string, exerciseId: string, userId: string | null, enable = false) {
+    const owner = await this.requireOwner(lessonId, blockId);
+    if (owner.type !== StudentAnswerBlockType.reading) throw new BadRequestException('Faqat Reading mashqlari ovozlashtiriladi');
+    if (!this.tts.enabled) throw new BadRequestException('Serverda ElevenLabs kaliti sozlanmagan');
+    const ex = await this.exerciseRepo.findOne({ where: { id: exerciseId, ownerBlockId: blockId }, relations: ['items'] });
+    if (!ex) throw new NotFoundException('Mashq topilmadi');
+    if (!readingTtsOn(ex.exerciseType, ex.settings as any)) {
+      // Ro'yxatdagi «Ovozlashtirish» tugmasi: yoqib, darhol yaratadi
+      if (!enable) throw new BadRequestException("«Ovozlashtirish» o'chiq — avval yoqib, saqlang");
+      ex.settings = { ...((ex.settings as object) ?? {}), tts: true } as any;
+      const { items: _items, ...plain } = ex;
+      await this.exerciseRepo.save(plain);
+      LESSON_BLOCKS_CACHE.delete(lessonId);
+    }
+    const sentences = readingSentences(BlocksService.speechOf(ex, ex.items));
+    if (!sentences.length) throw new BadRequestException("Bu mashqda ovozlashtiriladigan matn yo'q");
+    return this.tts.voiceMany(sentences, 'reading', userId, 4, true);
+  }
 
   // ─── Owner rezolvatsiyasi (polimorf: blockId → qaysi kontent turi) ────
 
@@ -162,6 +308,17 @@ export class BlocksService {
         type: e.exerciseType,
         preset: typeof (e.settings as { preset?: unknown } | null)?.preset === 'string' ? (e.settings as { preset: string }).preset : null,
       })),
+      /** Dars muharriri ro'yxati: har mashq qatori (Ochish → mashq sahifasi) */
+      list: exercises.map((e) => ({
+        id: e.id,
+        type: e.exerciseType,
+        preset: typeof (e.settings as { preset?: unknown } | null)?.preset === 'string' ? (e.settings as { preset: string }).preset : null,
+        title: e.title ?? null,
+        questionCount: (e.items ?? []).filter((i) => !i.meta?.example).length,
+        hasAudio: !!(e.settings as { audioUrl?: unknown } | null)?.audioUrl,
+        /** Reading ovozi: true/false — «Ovozlashtirish» holati; null — ovozlashtiriladigan matn yo'q (yoki Reading emas) */
+        tts: BlocksService.ttsStateOf(e),
+      })),
     };
   }
 
@@ -169,11 +326,14 @@ export class BlocksService {
 
   async getBlocks(lessonId: string) {
     await this.lessonsSvc.verifyLesson(lessonId);
-    const [grammar, reading, listening, quiz] = await Promise.all([
+    const [grammar, reading, listening, quiz, videos, speakings, writings] = await Promise.all([
       this.grammarRepo.find({ where: { lessonId }, order: { createdAt: 'ASC' } }),
       this.readingRepo.find({ where: { lessonId }, order: { orderIndex: 'ASC' } }),
       this.listeningRepo.find({ where: { lessonId }, order: { orderIndex: 'ASC' } }),
       this.quizRepo.find({ where: { lessonId }, order: { orderIndex: 'ASC' } }),
+      this.videoRepo.find({ where: { lessonId }, order: { orderIndex: 'ASC' } }),
+      this.speakingRepo.find({ where: { lessonId } }),
+      this.writingRepo.find({ where: { lessonId } }),
     ]);
 
     const [grammarEx, readingEx, listeningEx, quizEx] = await Promise.all([
@@ -189,8 +349,14 @@ export class BlocksService {
     reading.forEach((r) => sortMeta.set(r.id, { idx: r.orderIndex ?? 0, created: +new Date(r.createdAt) }));
     listening.forEach((l) => sortMeta.set(l.id, { idx: l.orderIndex ?? 0, created: +new Date(l.createdAt) }));
     quiz.forEach((q) => sortMeta.set(q.id, { idx: q.orderIndex ?? 0, created: +new Date(q.createdAt) }));
+    videos.forEach((v) => sortMeta.set(v.id, { idx: v.orderIndex ?? 0, created: +new Date(v.createdAt) }));
+    speakings.forEach((s) => sortMeta.set(s.id, { idx: s.orderIndex ?? 0, created: +new Date(s.createdAt) }));
+    writings.forEach((w) => sortMeta.set(w.id, { idx: w.orderIndex ?? 0, created: +new Date(w.createdAt) }));
 
     return [
+      ...videos.map((v) => ({ id: v.id, type: 'video', order: v.orderIndex, video: mapLessonVideo(v) })),
+      ...speakings.map((s) => ({ id: s.id, type: 'speaking', order: s.orderIndex, speaking: mapSpeakingTask(s) })),
+      ...writings.map((w) => ({ id: w.id, type: 'writing', order: w.orderIndex, writing: mapWritingTask(w) })),
       ...grammar.map((g, i) => ({ id: g.id, type: 'grammar', grammarPage: g.pageName, exercises: grammarEx[i] })),
       ...reading.map((r, i) => ({
         id: r.id,
@@ -230,16 +396,22 @@ export class BlocksService {
 
   /** Yangi blok darsning OXIRIGA qo'shiladi: tartib raqami — barcha tartiblanadigan bloklar ichida eng kattasidan keyin */
   private async nextOrderIndex(lessonId: string): Promise<number> {
-    const [r, l, q] = await Promise.all([
+    const [r, l, q, v, s, w] = await Promise.all([
       this.readingRepo.maximum('orderIndex', { lessonId }),
       this.listeningRepo.maximum('orderIndex', { lessonId }),
       this.quizRepo.maximum('orderIndex', { lessonId }),
+      this.videoRepo.maximum('orderIndex', { lessonId }),
+      this.speakingRepo.maximum('orderIndex', { lessonId }),
+      this.writingRepo.maximum('orderIndex', { lessonId }),
     ]);
-    const max = Math.max(r ?? -1, l ?? -1, q ?? -1);
+    const max = Math.max(r ?? -1, l ?? -1, q ?? -1, v ?? -1, s ?? -1, w ?? -1);
     return max + 1;
   }
 
-  async addBlock(lessonId: string, dto: { type: string; grammarPage?: string; title?: string; textContent?: string; fileId?: string }) {
+  async addBlock(
+    lessonId: string,
+    dto: { type: string; grammarPage?: string; title?: string; textContent?: string; fileId?: string; kind?: string },
+  ) {
     await this.lessonsSvc.verifyLesson(lessonId);
 
     if (dto.type === 'grammar') {
@@ -283,7 +455,41 @@ export class BlocksService {
       return { id: q.id, type: 'quiz', order: q.orderIndex, quiz: { title: q.title, exerciseCount: 0, itemCount: 0 } };
     }
 
-    throw new NotFoundException("Noto'g'ri blok turi");
+    if (dto.type === 'video') {
+      const v = await this.videoRepo.save(
+        this.videoRepo.create({ lessonId, title: dto.title ?? '', orderIndex: await this.nextOrderIndex(lessonId) }),
+      );
+      return { id: v.id, type: 'video', order: v.orderIndex, video: mapLessonVideo(v) };
+    }
+
+    if (dto.type === 'speaking') {
+      // Bir darsda bitta speaking topshirig'i — o'quvchi ishi ham darsga bitta (speaking_submissions)
+      const existing = await this.speakingRepo.findOne({ where: { lessonId } });
+      if (existing) return { id: existing.id, type: 'speaking', order: existing.orderIndex, speaking: mapSpeakingTask(existing) };
+      const t = await this.speakingRepo.save(
+        this.speakingRepo.create({ lessonId, title: dto.title ?? '', orderIndex: await this.nextOrderIndex(lessonId) }),
+      );
+      return { id: t.id, type: 'speaking', order: t.orderIndex, speaking: mapSpeakingTask(t) };
+    }
+
+    if (dto.type === 'writing') {
+      // Darsda bitta Part 1 va bitta Part 2 — mavjud bo'lsa o'shani qaytaramiz
+      const kind = assertKind(dto.kind ?? 'part1');
+      const existing = await this.writingRepo.findOne({ where: { lessonId, kind } });
+      if (existing) return { id: existing.id, type: 'writing', order: existing.orderIndex, writing: mapWritingTask(existing) };
+      const t = await this.writingRepo.save(
+        this.writingRepo.create({
+          lessonId,
+          kind,
+          items: defaultItems(kind),
+          genre: kind === 'part2' ? 'forum' : null,
+          orderIndex: await this.nextOrderIndex(lessonId),
+        }),
+      );
+      return { id: t.id, type: 'writing', order: t.orderIndex, writing: mapWritingTask(t) };
+    }
+
+    throw new BadRequestException("Noto'g'ri blok turi");
   }
 
   async deleteBlock(lessonId: string, blockId: string) {
@@ -310,6 +516,27 @@ export class BlocksService {
       return { message: "O'chirildi" };
     }
 
+    const speaking = await this.speakingRepo.findOne({ where: { id: blockId, lessonId } });
+    if (speaking) {
+      // O'quvchilarning topshirgan ishlari (speaking_submissions) o'chmaydi — teacher panelda baholanaveradi
+      await this.speakingRepo.remove(speaking);
+      return { message: "O'chirildi" };
+    }
+
+    const writing = await this.writingRepo.findOne({ where: { id: blockId, lessonId } });
+    if (writing) {
+      // O'quvchilar ishlari (writing_submissions) qoladi — task_id NULL bo'ladi, baholanaveradi
+      await this.writingRepo.remove(writing);
+      return { message: "O'chirildi" };
+    }
+
+    const video = await this.videoRepo.findOne({ where: { id: blockId, lessonId } });
+    if (video) {
+      await this.videoRepo.remove(video);
+      this.removeVideoFiles(video);
+      return { message: "O'chirildi" };
+    }
+
     const quiz = await this.quizRepo.findOne({ where: { id: blockId, lessonId } });
     if (quiz) {
       await this.exerciseRepo.delete({ ownerBlockType: StudentAnswerBlockType.quiz, ownerBlockId: blockId });
@@ -327,6 +554,9 @@ export class BlocksService {
         await this.readingRepo.update({ id, lessonId }, { orderIndex: idx }).catch(() => {});
         await this.listeningRepo.update({ id, lessonId }, { orderIndex: idx }).catch(() => {});
         await this.quizRepo.update({ id, lessonId }, { orderIndex: idx }).catch(() => {});
+        await this.videoRepo.update({ id, lessonId }, { orderIndex: idx }).catch(() => {});
+        await this.speakingRepo.update({ id, lessonId }, { orderIndex: idx }).catch(() => {});
+        await this.writingRepo.update({ id, lessonId }, { orderIndex: idx }).catch(() => {});
       }),
     );
     return { message: 'Tartib saqlandi' };
@@ -393,34 +623,13 @@ export class BlocksService {
     };
   }
 
-  /** Teacher UI turi ('mcq'|'true_false') yoki legacy questionType'ni enumga o'giradi. */
-  private readingQuestionType(dto: any): string {
-    if (dto.questionType) return dto.questionType;
-    if (dto.type === 'true_false') return QuizExerciseType.true_false;
-    return QuizExerciseType.multiple_choice;
-  }
-
-  /** Teacher UI payloadidan (options: string[], correctAnswer: index|true/false) DB shaklini yasaydi. */
-  private readingOptionsFromDto(dto: any, qType: string): { options: ExerciseOption[] | null; correctAnswer: string } {
-    if (qType === QuizExerciseType.true_false) {
-      return { options: null, correctAnswer: dto.correctAnswer === 'true' || dto.correctAnswer === 'false' ? dto.correctAnswer : '' };
-    }
-    const raw: unknown[] = Array.isArray(dto.options) ? dto.options : [];
-    const mapped: { text: string; isCorrect: boolean }[] = raw.map((o, idx) => {
-      if (typeof o === 'string') return { text: o, isCorrect: String(idx) === String(dto.correctAnswer ?? '') };
-      const oo = o as { text?: string; optionText?: string; isCorrect?: boolean };
-      return { text: oo.text ?? oo.optionText ?? '', isCorrect: !!oo.isCorrect };
-    });
-    const correct = mapped.find((o) => o.isCorrect);
-    return { options: mapped.length ? (mapped as ExerciseOption[]) : null, correctAnswer: correct?.text ?? '' };
-  }
-
   async saveReading(lessonId: string, blockId: string, dto: any) {
     await this.lessonsSvc.verifyLesson(lessonId);
     const content = await this.readingRepo.findOne({ where: { id: blockId, lessonId } });
     if (!content) throw new NotFoundException('Reading blok topilmadi');
     if (dto.title !== undefined) content.title = dto.title;
     if (dto.author !== undefined) content.author = dto.author;
+    const textChanged = dto.text !== undefined && dto.text !== content.textContent;
     if (dto.text !== undefined) {
       content.textContent = dto.text;
       content.wordCount = dto.text ? dto.text.split(/\s+/).filter(Boolean).length : null;
@@ -430,6 +639,7 @@ export class BlocksService {
     if (dto.highlights !== undefined) content.highlights = dto.highlights;
     if (dto.instructions !== undefined) content.instructions = dto.instructions || null;
     const saved = await this.readingRepo.save(content);
+    if (textChanged) this.voiceReadingInBackground(saved.textContent);
     return {
       id: saved.id,
       title: saved.title,
@@ -444,113 +654,6 @@ export class BlocksService {
     };
   }
 
-  /** Berilgan owner+tur uchun mos exercise'ni topadi, bo'lmasa yaratadi (legacy proxy uchun). */
-  private async findOrCreateExercise(ownerType: StudentAnswerBlockType, ownerBlockId: string, lessonId: string, exerciseType: string) {
-    let ex = await this.exerciseRepo.findOne({
-      where: { ownerBlockType: ownerType, ownerBlockId, exerciseType: exerciseType as QuizExerciseType },
-    });
-    if (!ex) {
-      const count = await this.exerciseRepo.count({ where: { ownerBlockType: ownerType, ownerBlockId } });
-      ex = await this.exerciseRepo.save(
-        this.exerciseRepo.create({
-          lessonId,
-          ownerBlockType: ownerType,
-          ownerBlockId,
-          exerciseType: exerciseType as QuizExerciseType,
-          title: 'Savollar',
-          orderIndex: count,
-        }),
-      );
-    }
-    return ex;
-  }
-
-  /** Reading savoli qo'shadi. Teacher UI ({type, question, options, correctAnswer}) va legacy ({questionText, questionType}) payloadlarini qabul qiladi. */
-  async addReadingQuestion(lessonId: string, blockId: string, dto: any) {
-    await this.lessonsSvc.verifyLesson(lessonId);
-    const content = await this.readingRepo.findOne({ where: { id: blockId, lessonId } });
-    if (!content) throw new NotFoundException('Reading blok topilmadi');
-    const qType = this.readingQuestionType(dto);
-    const ex = await this.findOrCreateExercise(StudentAnswerBlockType.reading, content.id, lessonId, qType);
-    const count = await this.itemRepo.count({ where: { exerciseId: ex.id } });
-    const { options, correctAnswer } = this.readingOptionsFromDto(dto, qType);
-    const item = await this.itemRepo.save(
-      this.itemRepo.create({
-        exerciseId: ex.id,
-        itemText: dto.questionText ?? dto.question ?? '',
-        correctAnswer,
-        options,
-        explanation: dto.correctExplanation ?? dto.explanation ?? null,
-        orderIndex: count,
-      }),
-    );
-    return this.toUiReadingQuestion(item, ex.exerciseType);
-  }
-
-  private async findItemWithExercise(itemId: string) {
-    const item = await this.itemRepo.findOne({ where: { id: itemId } });
-    if (!item) return null;
-    const exercise = await this.exerciseRepo.findOne({ where: { id: item.exerciseId } });
-    return { item, exercise };
-  }
-
-  async updateReadingQuestion(lessonId: string, _blockId: string, qId: string, dto: any) {
-    await this.lessonsSvc.verifyLesson(lessonId);
-    const found = await this.findItemWithExercise(qId);
-    if (!found?.exercise) throw new NotFoundException('Savol topilmadi');
-    const { item } = found;
-    let exercise = found.exercise;
-
-    // Savol turi o'zgarsa — mos turdagi exercise'ga ko'chiriladi (guruhlash mantig'i)
-    const newType = dto.questionType ?? (dto.type === 'mcq' ? QuizExerciseType.multiple_choice : dto.type === 'true_false' ? QuizExerciseType.true_false : undefined);
-    if (newType !== undefined && newType !== exercise.exerciseType) {
-      const target = await this.findOrCreateExercise(
-        StudentAnswerBlockType.reading,
-        exercise.ownerBlockId,
-        exercise.lessonId,
-        newType,
-      );
-      item.exerciseId = target.id;
-      item.orderIndex = await this.itemRepo.count({ where: { exerciseId: target.id } });
-      exercise = target;
-    }
-
-    if (dto.questionText !== undefined || dto.question !== undefined) item.itemText = dto.questionText ?? dto.question;
-    if (dto.correctExplanation !== undefined || dto.explanation !== undefined) item.explanation = dto.correctExplanation ?? dto.explanation ?? null;
-    if (dto.options !== undefined || dto.correctAnswer !== undefined) {
-      const { options, correctAnswer } = this.readingOptionsFromDto(
-        {
-          options: dto.options ?? (item.options ?? []).map((o) => (typeof o === 'string' ? o : o.text)),
-          correctAnswer: dto.correctAnswer,
-        },
-        exercise.exerciseType,
-      );
-      item.options = options;
-      item.correctAnswer = correctAnswer;
-    }
-    await this.itemRepo.save(item);
-    return this.toUiReadingQuestion(item, exercise.exerciseType);
-  }
-
-  async deleteReadingQuestion(lessonId: string, _blockId: string, qId: string) {
-    await this.lessonsSvc.verifyLesson(lessonId);
-    const item = await this.itemRepo.findOne({ where: { id: qId } });
-    if (!item) throw new NotFoundException('Savol topilmadi');
-    await this.itemRepo.remove(item);
-    return { message: "O'chirildi" };
-  }
-
-  async addReadingOption(qId: string, dto: { optionText: string; isCorrect: boolean }) {
-    const item = await this.itemRepo.findOne({ where: { id: qId } });
-    if (!item) throw new NotFoundException('Savol topilmadi');
-    const options: ExerciseOption[] = Array.isArray(item.options) ? [...item.options] : [];
-    options.push({ text: dto.optionText, isCorrect: dto.isCorrect });
-    item.options = options;
-    if (dto.isCorrect) item.correctAnswer = dto.optionText;
-    await this.itemRepo.save(item);
-    return { text: dto.optionText, isCorrect: dto.isCorrect };
-  }
-
   // ─── Listening ────────────────────────────────────────────────
 
   private matchTargetsMap(instructions: string | null): Record<string, string[]> {
@@ -561,13 +664,6 @@ export class BlocksService {
     } catch {
       return {};
     }
-  }
-
-  private setMatchTargets(exercise: Exercise, itemId: string, matchTargets: string[] | null) {
-    const map = this.matchTargetsMap(exercise.instructions);
-    if (matchTargets && matchTargets.length) map[itemId] = matchTargets;
-    else delete map[itemId];
-    exercise.instructions = Object.keys(map).length ? JSON.stringify({ matchTargetsByItem: map }) : null;
   }
 
   async getListening(lessonId: string, blockId: string) {
@@ -656,148 +752,142 @@ export class BlocksService {
     };
   }
 
-  async addListeningQuestion(lessonId: string, blockId: string, dto: any) {
+  // ─── Speaking topshirig'i ───────────────────────────────────
+
+  async getSpeakingTask(lessonId: string, blockId: string) {
     await this.lessonsSvc.verifyLesson(lessonId);
-    const content = await this.listeningRepo.findOne({ where: { id: blockId, lessonId } });
-    if (!content) throw new NotFoundException('Listening blok topilmadi');
-
-    const questionType = toQuestionType(dto.type ?? dto.questionType ?? 'mcq');
-    const ex = await this.findOrCreateExercise(StudentAnswerBlockType.listening, content.id, lessonId, questionType);
-
-    const questionText = dto.question ?? dto.questionText ?? '';
-    const explanation = dto.explanation ?? dto.correctExplanation ?? null;
-    const imageUrl = dto.imageUrl ?? null;
-    const matchTargets = dto.matchTargets ?? null;
-
-    const rawOptions: any[] = dto.options ?? [];
-    const correctAnswerRaw = String(dto.correctAnswer ?? '');
-    const byIndex = correctAnswerRaw !== '' && !isNaN(Number(correctAnswerRaw));
-    const options: ExerciseOption[] = rawOptions.map((opt, idx) => {
-      const optText = typeof opt === 'string' ? opt : (opt.text ?? opt.optionText ?? '');
-      const optImageUrl = typeof opt === 'object' ? (opt.imageUrl ?? null) : null;
-      const optMatchKey = typeof opt === 'object' ? (opt.matchKey ?? null) : null;
-      const isCorrectOverride = typeof opt === 'object' && opt.isCorrect !== undefined ? opt.isCorrect : undefined;
-      const isCorrect = isCorrectOverride !== undefined ? isCorrectOverride : byIndex ? idx === Number(correctAnswerRaw) : optText === correctAnswerRaw;
-      return { text: optText, isCorrect, imageUrl: optImageUrl, matchKey: optMatchKey };
-    });
-    const correctOpt = options.find((o) => (o as any).isCorrect) as any;
-
-    const maxItem = await this.itemRepo.maximum('orderIndex', { exerciseId: ex.id });
-    const count = (maxItem ?? -1) + 1;
-    const item = await this.itemRepo.save(
-      this.itemRepo.create({
-        exerciseId: ex.id,
-        itemText: questionText,
-        correctAnswer: correctOpt?.text ?? '',
-        options: options.length ? options : null,
-        imageUrl,
-        explanation,
-        orderIndex: count,
-      }),
-    );
-
-    if (matchTargets) {
-      this.setMatchTargets(ex, item.id, matchTargets);
-      await this.exerciseRepo.save(ex);
-    }
-
-    return {
-      id: item.id,
-      type: fromQuestionType(ex.exerciseType),
-      question: item.itemText,
-      imageUrl: item.imageUrl,
-      matchTargets,
-      explanation: item.explanation,
-      orderIndex: item.orderIndex,
-      options: options.map((o: any) => ({ text: o.text, imageUrl: o.imageUrl, matchKey: o.matchKey, isCorrect: o.isCorrect })),
-    };
+    const t = await this.speakingRepo.findOne({ where: { id: blockId, lessonId } });
+    if (!t) throw new NotFoundException('Speaking blok topilmadi');
+    return { id: t.id, ...mapSpeakingTask(t) };
   }
 
-  async updateListeningQuestion(lessonId: string, _blockId: string, qId: string, dto: any) {
+  async saveSpeakingTask(lessonId: string, blockId: string, dto: SaveSpeakingTaskDto) {
     await this.lessonsSvc.verifyLesson(lessonId);
-    const found = await this.findItemWithExercise(qId);
-    if (!found?.exercise) throw new NotFoundException('Savol topilmadi');
-    let { item, exercise } = found;
+    const t = await this.speakingRepo.findOne({ where: { id: blockId, lessonId } });
+    if (!t) throw new NotFoundException('Speaking blok topilmadi');
+    if (dto.title !== undefined) t.title = String(dto.title ?? '').trim().slice(0, 200);
+    // 2026-11-28: teacher faqat milliy sertifikat formatini (Part 1.1–3) beradi — eski «savollar» / «monolog»
+    // olib tashlangan; saqlangan har topshiriq imtihon formatiga o'tadi. Eski yozuvlar saqlanguncha avvalgidek ishlaydi.
+    t.kind = 'exam';
+    if (dto.instructions !== undefined) t.instructions = String(dto.instructions ?? '').trim().slice(0, 1000) || null;
+    // Savollar Part'lardan yoyiladi; eski ilova uchun: yozish shart emas (A), yozuv eng uzun javobgacha
+    if (dto.parts !== undefined) t.parts = sanitizeParts(dto.parts);
+    t.parts = t.parts ?? [];
+    t.questions = examQuestions(t.parts);
+    t.hint = null;
+    t.sample = null;
+    if (dto.writeFirst !== undefined) t.writeFirst = !!dto.writeFirst;
+    // A — yozishsiz (eski ilova ham yozishni talab qilmasin); B — teacher bergan so'z chegarasi
+    t.minWords = t.writeFirst ? clampInt(dto.minWords ?? t.minWords, 1, 200, 2) || 2 : 0;
+    t.maxSec = Math.max(30, ...t.parts.map((x) => x.answerSec));
+    assertTaskValid(t);
+    const saved = await this.speakingRepo.save(t);
+    return { id: saved.id, ...mapSpeakingTask(saved) };
+  }
 
-    if (dto.question !== undefined) item.itemText = dto.question;
-    if (dto.questionText !== undefined) item.itemText = dto.questionText;
-    if (dto.explanation !== undefined) item.explanation = dto.explanation;
-    if (dto.correctExplanation !== undefined) item.explanation = dto.correctExplanation;
-    if (dto.imageUrl !== undefined) item.imageUrl = dto.imageUrl ?? null;
+  // ─── Writing topshirig'i ────────────────────────────────────
 
-    const newType = dto.type !== undefined ? toQuestionType(dto.type) : dto.questionType !== undefined ? toQuestionType(dto.questionType) : null;
-    if (newType && (newType as string) !== exercise.exerciseType) {
-      const target = await this.findOrCreateExercise(StudentAnswerBlockType.listening, exercise.ownerBlockId, exercise.lessonId, newType);
-      const count = await this.itemRepo.count({ where: { exerciseId: target.id } });
-      const oldTargets = this.matchTargetsMap(exercise.instructions)[item.id];
-      item.exerciseId = target.id;
-      item.orderIndex = count;
-      exercise = target;
-      if (oldTargets) {
-        this.setMatchTargets(exercise, item.id, oldTargets);
-        await this.exerciseRepo.save(exercise);
+  async getWritingTask(lessonId: string, blockId: string) {
+    await this.lessonsSvc.verifyLesson(lessonId);
+    const t = await this.writingRepo.findOne({ where: { id: blockId, lessonId } });
+    if (!t) throw new NotFoundException('Writing blok topilmadi');
+    return { id: t.id, ...mapWritingTask(t) };
+  }
+
+  async saveWritingTask(lessonId: string, blockId: string, dto: SaveWritingTaskDto) {
+    await this.lessonsSvc.verifyLesson(lessonId);
+    const t = await this.writingRepo.findOne({ where: { id: blockId, lessonId } });
+    if (!t) throw new NotFoundException('Writing blok topilmadi');
+    if (dto.context !== undefined) t.context = sanitizeText(dto.context, 3000);
+    if (dto.sourceText !== undefined) t.sourceText = t.kind === 'part1' ? sanitizeText(dto.sourceText, 5000) : null;
+    if (dto.genre !== undefined) t.genre = t.kind === 'part2' ? sanitizeGenre(dto.genre) : null;
+    if (dto.items !== undefined) t.items = sanitizeItems(t.kind, dto.items);
+    const saved = await this.writingRepo.save(t);
+    return { id: saved.id, ...mapWritingTask(saved) };
+  }
+
+  // ─── Video ──────────────────────────────────────────────────
+
+  /** Faqat serverga yuklangan fayllar (`/uploads/...`) o'chiriladi — YouTube havolasiga tegilmaydi */
+  private removeVideoFiles(v: Pick<LessonVideo, 'source' | 'videoUrl' | 'thumbnailUrl'>) {
+    if (v.source === 'upload') removeUploadFile(v.videoUrl);
+    removeUploadFile(v.thumbnailUrl);
+  }
+
+  async getVideo(lessonId: string, blockId: string) {
+    await this.lessonsSvc.verifyLesson(lessonId);
+    const v = await this.videoRepo.findOne({ where: { id: blockId, lessonId } });
+    if (!v) throw new NotFoundException('Video blok topilmadi');
+    return { id: v.id, ...mapLessonVideo(v) };
+  }
+
+  /**
+   * Video muharriri uchun: Grammatika mashqlari (tushuntirish videosini bog'lash uchun).
+   * Ilova ichidagi statik mashqlar (`GRAMMAR_SCREEN_ORDER`, grammatika sahifasi bo'yicha) + teacher qolip mashqlari.
+   */
+  async getVideoTargets(lessonId: string) {
+    await this.lessonsSvc.verifyLesson(lessonId);
+    const grammar = await this.grammarRepo.find({ where: { lessonId }, order: { createdAt: 'ASC' } });
+    const exercises: { key: string; title: string }[] = [];
+    for (const g of grammar) {
+      const page = String(g.pageName ?? '').replace(/\.tsx?$/, '');
+      const list = GRAMMAR_SCREEN_ORDER[`${page}:grammar`] ?? [];
+      list.forEach(([ex, title], i) => exercises.push({ key: `${page}:grammar:${ex}`, title: `Exercise ${i + 1} · ${title}` }));
+      const tpl = await this.exerciseRepo.find({
+        where: { ownerBlockType: StudentAnswerBlockType.grammar, ownerBlockId: g.id },
+        order: { orderIndex: 'ASC' },
+      });
+      tpl.forEach((e, i) =>
+        exercises.push({ key: `tpl:${e.id}`, title: `Qolip ${i + 1} · ${e.title?.trim() || 'Sarlavhasiz mashq'}` }),
+      );
+    }
+    return { exercises };
+  }
+
+  async saveVideo(lessonId: string, blockId: string, dto: SaveVideoDto) {
+    await this.lessonsSvc.verifyLesson(lessonId);
+    const v = await this.videoRepo.findOne({ where: { id: blockId, lessonId } });
+    if (!v) throw new NotFoundException('Video blok topilmadi');
+    const before = { source: v.source, videoUrl: v.videoUrl, thumbnailUrl: v.thumbnailUrl };
+
+    if (dto.title !== undefined) v.title = String(dto.title ?? '').trim().slice(0, 200);
+    if (dto.description !== undefined) v.description = dto.description?.trim() || null;
+    if (dto.source !== undefined) {
+      if (dto.source !== 'upload' && dto.source !== 'youtube') throw new BadRequestException("Noto'g'ri video manbasi");
+      v.source = dto.source;
+    }
+    if (dto.videoUrl !== undefined) v.videoUrl = dto.videoUrl?.trim() || null;
+    if (dto.durationSeconds !== undefined) {
+      const d = Math.round(Number(dto.durationSeconds));
+      v.durationSeconds = Number.isFinite(d) && d > 0 ? d : null;
+    }
+    if (dto.thumbnailUrl !== undefined) v.thumbnailUrl = dto.thumbnailUrl?.trim() || null;
+    if (dto.chapters !== undefined) v.chapters = sanitizeChapters(dto.chapters);
+    if (dto.section !== undefined) {
+      if (dto.section !== null && !LESSON_VIDEO_SECTIONS.includes(dto.section)) {
+        throw new BadRequestException("Noto'g'ri bo'lim");
+      }
+      v.section = dto.section;
+    }
+    if (dto.exerciseKey !== undefined) v.exerciseKey = String(dto.exerciseKey ?? '').trim().slice(0, 120) || null;
+    // Mashq tushuntirishi: Grammatikada ilova mashqlari ham, qolip mashqlari (`tpl:<id>`) — har bo'limda
+    if (v.section !== 'grammar' && !v.exerciseKey?.startsWith('tpl:')) v.exerciseKey = null;
+
+    if (v.source === 'youtube') {
+      v.youtubeId = v.videoUrl ? parseYoutubeId(v.videoUrl) : null;
+      if (v.videoUrl && !v.youtubeId) throw new BadRequestException("YouTube havolasi noto'g'ri");
+    } else {
+      v.youtubeId = null;
+      if (v.videoUrl && !v.videoUrl.startsWith('/uploads/videos/')) {
+        throw new BadRequestException('Video fayl serverga yuklanishi kerak');
       }
     }
 
-    if (dto.options !== undefined || dto.correctAnswer !== undefined) {
-      const rawOptions: any[] = dto.options ?? (item.options ?? []).map((o) => (typeof o === 'string' ? o : o.text));
-      const correctAnswerRaw = String(dto.correctAnswer ?? ((item.options ?? []).find((o: any) => typeof o === 'object' && o.isCorrect) as any)?.text ?? '');
-      const byIndex = correctAnswerRaw !== '' && !isNaN(Number(correctAnswerRaw));
-      const options: ExerciseOption[] = rawOptions.map((opt, idx) => {
-        const optText = typeof opt === 'string' ? opt : (opt.text ?? opt.optionText ?? '');
-        const optImageUrl = typeof opt === 'object' ? (opt.imageUrl ?? null) : null;
-        const optMatchKey = typeof opt === 'object' ? (opt.matchKey ?? null) : null;
-        const isCorrectOverride = typeof opt === 'object' && opt.isCorrect !== undefined ? opt.isCorrect : undefined;
-        const isCorrect = isCorrectOverride !== undefined ? isCorrectOverride : byIndex ? idx === Number(correctAnswerRaw) : optText === correctAnswerRaw;
-        return { text: optText, isCorrect, imageUrl: optImageUrl, matchKey: optMatchKey };
-      });
-      item.options = options.length ? options : null;
-      const correctOpt = options.find((o: any) => o.isCorrect) as any;
-      item.correctAnswer = correctOpt?.text ?? '';
-    }
-
-    if (dto.matchTargets !== undefined) {
-      this.setMatchTargets(exercise, item.id, dto.matchTargets ?? null);
-      await this.exerciseRepo.save(exercise);
-    }
-
-    await this.itemRepo.save(item);
-
-    const targets = this.matchTargetsMap(exercise.instructions)[item.id] ?? null;
-    return {
-      id: item.id,
-      type: fromQuestionType(exercise.exerciseType),
-      question: item.itemText,
-      imageUrl: item.imageUrl,
-      matchTargets: targets,
-      explanation: item.explanation,
-      orderIndex: item.orderIndex,
-      options: (item.options ?? []).map((o: any) => (typeof o === 'string' ? { text: o } : { text: o.text, imageUrl: o.imageUrl, matchKey: o.matchKey, isCorrect: o.isCorrect })),
-    };
-  }
-
-  async deleteListeningQuestion(lessonId: string, _blockId: string, qId: string) {
-    await this.lessonsSvc.verifyLesson(lessonId);
-    const found = await this.findItemWithExercise(qId);
-    if (!found) throw new NotFoundException('Savol topilmadi');
-    const { item, exercise } = found;
-    if (exercise) {
-      this.setMatchTargets(exercise, item.id, null);
-      await this.exerciseRepo.save(exercise);
-    }
-    await this.itemRepo.remove(item);
-    return { message: "O'chirildi" };
-  }
-
-  async addListeningOption(qId: string, dto: { optionText: string; isCorrect: boolean; imageUrl?: string; matchKey?: string }) {
-    const item = await this.itemRepo.findOne({ where: { id: qId } });
-    if (!item) throw new NotFoundException('Savol topilmadi');
-    const options: ExerciseOption[] = Array.isArray(item.options) ? [...item.options] : [];
-    options.push({ text: dto.optionText, isCorrect: dto.isCorrect, imageUrl: dto.imageUrl ?? null, matchKey: dto.matchKey ?? null });
-    item.options = options;
-    if (dto.isCorrect) item.correctAnswer = dto.optionText;
-    await this.itemRepo.save(item);
-    return { text: dto.optionText, imageUrl: dto.imageUrl ?? null, matchKey: dto.matchKey ?? null, isCorrect: dto.isCorrect };
+    const saved = await this.videoRepo.save(v);
+    // Almashtirilgan eski fayllar diskda qolib ketmasin
+    if (before.source === 'upload' && before.videoUrl !== saved.videoUrl) removeUploadFile(before.videoUrl);
+    if (before.thumbnailUrl !== saved.thumbnailUrl) removeUploadFile(before.thumbnailUrl);
+    return { id: saved.id, ...mapLessonVideo(saved) };
   }
 
   // ─── Quiz ─────────────────────────────────────────────────────
@@ -833,6 +923,7 @@ export class BlocksService {
   }
 
   async addExercise(lessonId: string, blockId: string, dto: AddExerciseDto) {
+    LESSON_BLOCKS_CACHE.delete(lessonId); // o'quvchi keshi darhol yangilansin
     const owner = await this.requireOwner(lessonId, blockId);
     this.assertType(dto.exerciseType);
     // Oxiriga: count emas, MAX+1 — mashq o'chirilgandan keyin count bilan takroriy orderIndex chiqib,
@@ -851,13 +942,16 @@ export class BlocksService {
         orderIndex: count,
       }),
     );
+    if (owner.type === StudentAnswerBlockType.reading) this.voiceReadingInBackground(BlocksService.speechOf(ex, []));
     return this.mapExercise({ ...ex, items: [] } as Exercise);
   }
 
   async updateExercise(lessonId: string, blockId: string, exerciseId: string, dto: UpdateExerciseDto) {
-    await this.requireOwner(lessonId, blockId);
+    LESSON_BLOCKS_CACHE.delete(lessonId); // o'quvchi keshi darhol yangilansin
+    const owner = await this.requireOwner(lessonId, blockId);
     const ex = await this.exerciseRepo.findOne({ where: { id: exerciseId, ownerBlockId: blockId }, relations: ['items'] });
     if (!ex) throw new NotFoundException('Mashq topilmadi');
+    const oldSpeech = BlocksService.speechOf(ex, ex.items);
     if (dto.title !== undefined) ex.title = dto.title;
     if (dto.instructions !== undefined) ex.instructions = dto.instructions;
     if (dto.exerciseType !== undefined) {
@@ -866,6 +960,8 @@ export class BlocksService {
     }
     if (dto.settings !== undefined) ex.settings = asObject(dto.settings);
     await this.exerciseRepo.save(ex);
+    const newSpeech = BlocksService.speechOf(ex, ex.items);
+    if (owner.type === StudentAnswerBlockType.reading && newSpeech !== oldSpeech) this.voiceReadingInBackground(newSpeech);
     return this.mapExercise(ex);
   }
 
@@ -876,15 +972,18 @@ export class BlocksService {
    * `id` siz yangisi yaratiladi, ro'yxatda yo'qlari o'chiriladi.
    */
   async saveExerciseFull(lessonId: string, blockId: string, exerciseId: string, dto: SaveExerciseFullDto) {
-    await this.requireOwner(lessonId, blockId);
+    LESSON_BLOCKS_CACHE.delete(lessonId); // o'quvchi keshi darhol yangilansin
+    const owner = await this.requireOwner(lessonId, blockId);
     if (!Array.isArray(dto?.items)) throw new BadRequestException('items massiv bo\'lishi kerak');
     if (dto.items.length > 300) throw new BadRequestException('Bitta mashqda 300 tadan ortiq element bo\'lmaydi');
 
-    return this.exerciseRepo.manager.transaction(async (m) => {
+    let passageToVoice: string | null = null;
+    const result = await this.exerciseRepo.manager.transaction(async (m) => {
       const exRepo = m.getRepository(Exercise);
       const itRepo = m.getRepository(ExerciseItem);
       const ex = await exRepo.findOne({ where: { id: exerciseId, ownerBlockId: blockId }, relations: ['items'] });
       if (!ex) throw new NotFoundException('Mashq topilmadi');
+      const oldSpeech = BlocksService.speechOf(ex, ex.items);
 
       if (dto.title !== undefined) ex.title = dto.title || null;
       if (dto.instructions !== undefined) ex.instructions = dto.instructions || null;
@@ -916,11 +1015,17 @@ export class BlocksService {
       const drop = [...existing.keys()].filter((id) => !keep.has(id));
       if (drop.length) await itRepo.delete(drop);
 
+      const newSpeech = BlocksService.speechOf(ex, saved);
+      if (owner.type === StudentAnswerBlockType.reading && newSpeech !== oldSpeech) passageToVoice = newSpeech;
       return this.mapExercise({ ...ex, items: saved } as Exercise);
     });
+    // Tranzaksiya yopilgandan keyin (saqlash muvaffaqiyatli bo'lsa)
+    if (passageToVoice) this.voiceReadingInBackground(passageToVoice);
+    return result;
   }
 
   async deleteExercise(lessonId: string, blockId: string, exerciseId: string) {
+    LESSON_BLOCKS_CACHE.delete(lessonId); // o'quvchi keshi darhol yangilansin
     await this.requireOwner(lessonId, blockId);
     const ex = await this.exerciseRepo.findOne({ where: { id: exerciseId, ownerBlockId: blockId } });
     if (!ex) throw new NotFoundException('Mashq topilmadi');
@@ -929,6 +1034,7 @@ export class BlocksService {
   }
 
   async reorderExercises(lessonId: string, blockId: string, exerciseIds: string[]) {
+    LESSON_BLOCKS_CACHE.delete(lessonId); // o'quvchi keshi darhol yangilansin
     const owner = await this.requireOwner(lessonId, blockId);
     await Promise.all(
       exerciseIds.map((id, idx) =>

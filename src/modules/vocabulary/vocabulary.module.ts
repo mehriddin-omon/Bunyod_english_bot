@@ -24,7 +24,7 @@ import { VocabularyService } from './vocabulary.service';
 import { VocabularyCoinTestService } from './vocabulary-coin-test.service';
 import { VocabularyStudentController } from './vocabulary-student.controller';
 import { VocabularyTeacherController } from './vocabulary-teacher.controller';
-import { TtsService } from './tts.service';
+import { TtsModule } from '../tts/tts.module';
 import { GuardModule } from '@my/common';
 import { GamificationModule } from '../gamification/gamification.module';
 import { LessonGatingModule } from 'src/common/services/lesson-gating.module';
@@ -33,6 +33,8 @@ import { LessonScoreModule } from 'src/common/services/lesson-score.module';
 @Module({
   imports: [
     GuardModule,
+    // TtsModule — talaffuz (ElevenLabs), so'z qo'shilganda voice_file_id yoziladi
+    TtsModule,
     // GamificationModule — coinli sinov coinini saqlash uchun (XpService)
     GamificationModule,
     // LessonGatingModule — dars qulflari (mehmon chegarasi va h.k.)
@@ -59,7 +61,7 @@ import { LessonScoreModule } from 'src/common/services/lesson-score.module';
       VocabularyLentaState,
     ]),
   ],
-  providers: [VocabularyService, VocabularyCoinTestService, VocabularyCommentsService, VocabularyLearnService, TtsService],
+  providers: [VocabularyService, VocabularyCoinTestService, VocabularyCommentsService, VocabularyLearnService],
   controllers: [
     VocabularyStudentController,
     VocabularyLearnController,

@@ -51,6 +51,12 @@ export interface CoinTestCard {
   /** null — hali javob berilmagan */
   correct: boolean | null;
   answeredAt: string | null;
+  /**
+   * Karta ilovada HAQIQATAN ko'rsatilgan payt (`POST coin-test/:id/served`, 2026-11-25).
+   * Taymer shundan sanaladi — oldingi so'zning «Xato javob» ekranida o'tgan vaqt
+   * keyingi so'zga yozilmasin. Yo'q bo'lsa (eski ilova) — `lastServedAt`.
+   */
+  servedAt?: string | null;
   /** vaqt (10 s) tugagani uchun xato deb hisoblandi */
   timedOut: boolean;
 }

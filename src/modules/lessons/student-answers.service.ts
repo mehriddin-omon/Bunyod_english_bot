@@ -8,6 +8,7 @@ import { GrammarContent } from 'src/common/core/entitys/grammar-content.entity';
 import { Exercise } from 'src/common/core/entitys/exercise.entity';
 import { ExerciseItem, ExerciseOption } from 'src/common/core/entitys/exercise-item.entity';
 import { StudentAnswer } from 'src/common/core/entitys/student-answer.entity';
+import { TemplateAttempt } from 'src/common/core/entitys/template-attempt.entity';
 import { LessonProgress } from 'src/common/core/entitys/lesson-progress.entity';
 import { UserGamification } from 'src/common/core/entitys/gamification.entity';
 import { LessonScoreService } from 'src/common/services/lesson-score.service';
@@ -74,6 +75,9 @@ export class StudentAnswersService {
 
     @InjectRepository(StudentAnswer)
     private readonly answerRepo: Repository<StudentAnswer>,
+
+    @InjectRepository(TemplateAttempt)
+    private readonly attemptRepo: Repository<TemplateAttempt>,
 
     @InjectRepository(LessonProgress)
     private readonly progressRepo: Repository<LessonProgress>,
@@ -225,7 +229,17 @@ export class StudentAnswersService {
    * Universal submit: istalgan blok turi (quiz/reading/listening/grammar) uchun.
    * POST /lessons/:lessonId/blocks/:blockId/submit
    */
-  async submitBlock(lessonId: string, blockId: string, userId: string, answers: SubmittedAnswer[]) {
+  async submitBlock(
+    lessonId: string,
+    blockId: string,
+    userId: string,
+    answers: SubmittedAnswer[],
+    /**
+     * Urinish SANALMAYDIGAN qolip mashqlari — runner yakunida «Tekshirish»da allaqachon yuborilgan
+     * mashqlar qayta yuboriladi (Reading/Listening), ular ikkinchi urinish bo'lib yozilmasin.
+     */
+    skipAttemptFor: string[] = [],
+  ) {
     const blockType = await this.resolveOwner(lessonId, blockId);
     const exercises = await this.exerciseRepo.find({
       where: { ownerBlockType: blockType, ownerBlockId: blockId },
@@ -240,22 +254,31 @@ export class StudentAnswersService {
     const scoredIds: string[] = [];
     /** Coin oladigan elementlar: qolip mashqining ballga kiruvchi savollari (shu so'rovda javob berilgan) */
     const coinIds = new Set<string>();
+    /** Qolip mashqi urinishi: shu so'rovda javob kelgan mashqlar — ballga kiruvchi jami / to'g'ri */
+    const attemptsByEx = new Map<string, { total: number; correct: number; answered: number }>();
 
     for (const ex of exercises) {
       // Eski format: translation ballga kirmaydi. Qolip: translation `grading: 'auto'` bo'lsa kiradi.
       const template = isTemplateSettings(ex.settings) ? ex.settings : null;
+      const att = { total: 0, correct: 0, answered: 0 };
       for (const item of ex.items ?? []) {
         const scored = template
           ? isScoredItem(ex.exerciseType, template, item)
           : ex.exerciseType !== QuizExerciseType.translation;
         if (scored) scoredIds.push(item.id);
+        if (scored) att.total++;
         const ans = given.get(item.id);
         if (ans === undefined) continue;
         const isCorrect = this.gradeItem(ex, item, ans);
         results.push({ questionId: item.id, isCorrect, correctAnswer: item.correctAnswer });
         rows.push({ questionId: item.id, givenAnswer: ans, isCorrect });
         if (template && scored) coinIds.add(item.id);
+        if (scored) {
+          att.answered++;
+          if (isCorrect) att.correct++;
+        }
       }
+      if (template && att.answered > 0 && att.total > 0 && !skipAttemptFor.includes(ex.id)) attemptsByEx.set(ex.id, att);
     }
 
     // Birinchi urinish — shu savolga hali javob saqlanmagan (saveAnswers SO'NGGI javobni ustidan yozadi,
@@ -271,6 +294,7 @@ export class StudentAnswersService {
     }
 
     await this.saveAnswers(userId, lessonId, blockType, blockId, rows);
+    await this.recordAttempts(userId, lessonId, blockType, blockId, attemptsByEx);
 
     const coins = await this.awardTemplateCoins(userId, lessonId, rows, coinIds, firstTime);
 
@@ -292,6 +316,120 @@ export class StudentAnswersService {
       await this.updateProgressScore(userId, lessonId, SCORE_FIELD[blockType], out.percent);
     }
     return { blockType, ...out, ...coins };
+  }
+
+  /**
+   * Har qolip mashqi uchun urinish qatori (template_attempts) — teacher panel urinishlar sonini
+   * va har urinish natijasini ko'radi. Raqam — shu o'quvchi + mashq bo'yicha oldingi urinishlar + 1.
+   * Xato javobni saqlashni yiqitmaydi.
+   */
+  private async recordAttempts(
+    userId: string,
+    lessonId: string,
+    blockType: StudentAnswerBlockType,
+    blockId: string,
+    byEx: Map<string, { total: number; correct: number }>,
+  ) {
+    if (!byEx.size) return;
+    try {
+      const ids = [...byEx.keys()];
+      const prev: { exercise_id: string; n: number }[] = await this.attemptRepo.query(
+        `SELECT exercise_id, COALESCE(MAX(attempt_number), 0)::int AS n
+           FROM template_attempts
+          WHERE user_id = $1 AND exercise_id = ANY($2::uuid[])
+          GROUP BY exercise_id`,
+        [userId, ids],
+      );
+      const last = new Map(prev.map((p) => [p.exercise_id, Number(p.n)]));
+      const now = new Date();
+      await this.attemptRepo.insert(
+        ids.map((exerciseId) => {
+          const a = byEx.get(exerciseId)!;
+          return {
+            userId,
+            lessonId,
+            blockType,
+            blockId,
+            exerciseId,
+            attemptNumber: (last.get(exerciseId) ?? 0) + 1,
+            correctCount: a.correct,
+            totalCount: a.total,
+            percent: Math.round((a.correct / a.total) * 100),
+            answeredAt: now,
+          };
+        }),
+      );
+    } catch {
+      // Urinish tarixi yozilmasa ham javob va ball saqlanadi
+    }
+  }
+
+  /**
+   * O'quvchining shu darsdagi qolip mashqlari bo'yicha SAQLANGAN holati — ilova mashqni ochganda
+   * oldingi javoblarni tiklaydi (ilovadan chiqib, keyin kirganda ham natija joyida turadi).
+   * GET /lessons/:lessonId/my-answers
+   *
+   *  - answers   — har savolga so'nggi javob (`student_answers`, submit formatida)
+   *  - exercises — har mashq: urinishlar soni, so'nggi va eng yaxshi foiz, olingan coin
+   */
+  async getMyAnswers(lessonId: string, userId: string) {
+    const [answers, attempts, coins] = await Promise.all([
+      this.answerRepo.query(
+        `SELECT sa.block_id AS "blockId", sa.question_id AS "questionId", sa.given_answer AS "answer",
+                sa.is_correct AS "isCorrect", ei.exercise_id AS "exerciseId"
+           FROM student_answers sa
+           JOIN exercise_items ei ON ei.id = sa.question_id
+          WHERE sa.user_id = $1 AND sa.lesson_id = $2`,
+        [userId, lessonId],
+      ),
+      this.attemptRepo.query(
+        `SELECT exercise_id AS "exerciseId",
+                COUNT(*)::int AS "attempts",
+                MAX(percent)::int AS "bestPercent",
+                (ARRAY_AGG(percent ORDER BY attempt_number DESC))[1]::int AS "lastPercent"
+           FROM template_attempts
+          WHERE user_id = $1 AND lesson_id = $2
+          GROUP BY exercise_id`,
+        [userId, lessonId],
+      ),
+      // Olingan coin: reference_key = 'tpl:<exercise_item id>' (awardTemplateCoins)
+      this.answerRepo.query(
+        `SELECT ei.exercise_id AS "exerciseId", COUNT(*)::int AS "coins"
+           FROM xp_transactions x
+           JOIN exercise_items ei ON x.reference_key = 'tpl:' || ei.id::text
+          WHERE x.user_id = $1 AND x.reference_id = $2 AND x.reference_key LIKE 'tpl:%'
+          GROUP BY ei.exercise_id`,
+        [userId, lessonId],
+      ),
+    ]);
+
+    const byEx = new Map<string, { exerciseId: string; attempts: number; bestPercent: number | null; lastPercent: number | null; coins: number }>();
+    const get = (id: string) => {
+      let e = byEx.get(id);
+      if (!e) {
+        e = { exerciseId: id, attempts: 0, bestPercent: null, lastPercent: null, coins: 0 };
+        byEx.set(id, e);
+      }
+      return e;
+    };
+    for (const a of attempts) Object.assign(get(a.exerciseId), a);
+    for (const c of coins) get(c.exerciseId).coins = Number(c.coins);
+    // Urinish tarixi yo'q eski javoblar (template_attempts dan oldin) — kamida 1 urinish
+    for (const a of answers) {
+      const e = get(a.exerciseId);
+      if (e.attempts === 0) e.attempts = 1;
+    }
+
+    return {
+      answers: answers.map((a: any) => ({
+        blockId: a.blockId,
+        exerciseId: a.exerciseId,
+        questionId: a.questionId,
+        answer: a.answer ?? '',
+        isCorrect: !!a.isCorrect,
+      })),
+      exercises: [...byEx.values()],
+    };
   }
 
   /**

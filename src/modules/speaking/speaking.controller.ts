@@ -54,6 +54,13 @@ const audioFilter = (_req: unknown, file: Express.Multer.File, cb: (e: Error | n
 export class SpeakingController {
   constructor(private readonly speaking: SpeakingService) {}
 
+  /** GET /speaking/lessons/:lessonId/task — teacher bergan speaking topshirig'i yoki null */
+  @Get('lessons/:lessonId/task')
+  @UseGuards(LessonAccessGuard)
+  task(@Param('lessonId', ParseUUIDPipe) lessonId: string) {
+    return this.speaking.task(lessonId);
+  }
+
   /** GET /speaking/lessons/:lessonId — mening ishim yoki null */
   @Get('lessons/:lessonId')
   mine(@Req() req: any, @Param('lessonId', ParseUUIDPipe) lessonId: string) {
@@ -107,7 +114,19 @@ export class SpeakingTeacherController {
     return this.speaking.list(req.user, { status, search, page: Number(page) || 1 });
   }
 
+  /** GET /teacher/speaking/stats — sahifadagi raqamlar, ball taqsimoti, teglar (`:id` dan OLDIN turishi shart) */
+  @Get('stats')
+  stats(@Req() req: any) {
+    return this.speaking.stats(req.user);
+  }
+
   /** GET /teacher/speaking/students/:studentId/lessons/:lessonId — mavzu sheet'idagi panel uchun */
+  /** GET /teacher/speaking/lesson-stats?lessonId= — dars muharriridagi sonlar */
+  @Get('lesson-stats')
+  lessonStats(@Req() req: any, @Query('lessonId', ParseUUIDPipe) lessonId: string) {
+    return this.speaking.lessonStats(req.user, lessonId);
+  }
+
   @Get('students/:studentId/lessons/:lessonId')
   byStudentLesson(
     @Req() req: any,

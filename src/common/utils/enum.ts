@@ -119,9 +119,20 @@ export enum XpSource {
    * `reference_id` = dars idsi; `reference_key` = `speaking:<submissionId>:<savol raqami>`.
    */
   speaking = 'speaking',
+  /**
+   * Writing ishi baholanganda: 3+ ball olgan har mezon = 1 coin (bir marta).
+   * `reference_id` = dars idsi; `reference_key` = `writing:<submissionId>:<mezon>`.
+   */
+  writing = 'writing',
   streak_bonus = 'streak_bonus',
   challenge_bonus = 'challenge_bonus',
   assignment_bonus = 'assignment_bonus',
+  /**
+   * MANGU — ikki o'quvchi bellashuvi (2026-11). Har to'g'ri javob +1 coin
+   * (birinchi urinish), g'olibga +5 bonus.
+   * `reference_id` = match idsi; `reference_key` = `mangu:<matchId>:q<idx>` yoki `mangu:<matchId>:win`.
+   */
+  mangu = 'mangu',
 }
 
 export enum AchievementCondition {

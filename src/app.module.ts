@@ -27,8 +27,12 @@ import { BroadcastsModule } from './modules/broadcasts/broadcasts.module';
 import { OnlineLessonsModule } from './modules/online-lessons/online-lessons.module';
 import { ChatModule } from './modules/chat/chat.module';
 import { SpeakingModule } from './modules/speaking/speaking.module';
+import { WritingModule } from './modules/writing/writing.module';
 import { PhrasesModule } from './modules/phrases/phrases.module';
 import { TelegramAuthModule } from './modules/telegram-auth/telegram-auth.module';
+import { UserWordsModule } from './modules/user-words/user-words.module';
+import { ManguModule } from './modules/mangu/mangu.module';
+import { TtsModule } from './modules/tts/tts.module';
 
 @Module({
   imports: [
@@ -86,8 +90,12 @@ import { TelegramAuthModule } from './modules/telegram-auth/telegram-auth.module
     OnlineLessonsModule,
     ChatModule,
     SpeakingModule,
+    WritingModule,
     PhrasesModule,
     TelegramAuthModule,
+    UserWordsModule,
+    ManguModule,
+    TtsModule,
   ],
   providers: [
     { provide: APP_INTERCEPTOR, useClass: ResponseTransformInterceptor },

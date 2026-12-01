@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
+import { loadStudentSkills, type SkillKey } from 'src/common/utils/student-skills';
 import { LessonProgress } from 'src/common/core/entitys/lesson-progress.entity';
 import { Lesson } from 'src/common/core/entitys/lesson.entity';
 import { Group } from 'src/common/core/entitys/group.entity';
@@ -24,6 +25,9 @@ export class StatisticsService {
 
     @InjectRepository(UserVocabularyProgress)
     private readonly vocabProgressRepo: Repository<UserVocabularyProgress>,
+
+    @InjectDataSource()
+    private readonly ds: DataSource,
   ) {}
 
   /** Foizga qarab taxminiy CEFR darajasi (statik B1 o'rniga). */
@@ -156,15 +160,16 @@ export class StatisticsService {
       ? Math.round(scored.reduce((s, p) => s + (p.score ?? 0), 0) / scored.length)
       : 0;
 
-    // Skill foizlari endi haqiqiy lesson_progress ustunlaridan hisoblanadi
-    // (avval qattiq kodlangan qiymatlar edi — quiz.md 5.3 ga mos).
-    const readingPct = this.avgOf(allProgress, 'readingScore');
-    const grammarPct = this.avgOf(allProgress, 'grammarScore');
-    const listeningPct = this.avgOf(allProgress, 'listeningScore');
-    const vocabPct = this.avgOf(allProgress, 'vocabularyScore');
-    const speakingPct = this.avgOf(allProgress, 'speakingScore');
-    // Writing uchun alohida ustun yo'q — quiz bali proksisi sifatida ishlatamiz
-    const writingPct = this.avgOf(allProgress, 'quizScore');
+    // Ko'nikma foizlari (2026-11-22) — teacher panel (monitoring) bilan YAGONA hisob: utils/student-skills.ts.
+    // Avval lesson_progress.*_score ustunlaridan olinardi: vocabulary_score hech yozilmaydi (Lug'at doim 0),
+    // ilova ichidagi grammatika/reading/listening `exercise_results` da — teacher panel bilan mos kelmasdi.
+    // Ma'lumot yo'q ko'nikma — pct/level null (0 emas).
+    const { skills: list } = await loadStudentSkills(this.ds, userId);
+    const pctOf = (k: SkillKey) => list.find((s) => s.key === k)?.pct ?? null;
+    const skill = (k: SkillKey) => {
+      const pct = pctOf(k);
+      return { level: pct == null ? null : this.pctToLevel(pct), pct };
+    };
 
     // Haqiqiy lug'at holati
     const [learnedWords, masteredWords] = await Promise.all([
@@ -178,20 +183,24 @@ export class StatisticsService {
     ]);
     const retention = learnedWords ? Math.round((masteredWords / learnedWords) * 100) : 0;
 
-    const cefrProgress = Math.round(
-      (readingPct + grammarPct + listeningPct + vocabPct) / 4,
-    );
+    // CEFR — Reading, Grammar, Listening, Lug'at; faqat ishlangan bo'limlar
+    const cefrParts = (['reading', 'grammar', 'listening', 'vocabulary'] as SkillKey[])
+      .map(pctOf)
+      .filter((v): v is number => v != null);
+    const cefrProgress = cefrParts.length
+      ? Math.round(cefrParts.reduce((a, b) => a + b, 0) / cefrParts.length)
+      : 0;
 
     return {
       cefr_level: this.pctToLevel(cefrProgress),
       cefr_progress: cefrProgress,
       skills: {
-        reading: { level: this.pctToLevel(readingPct), pct: readingPct },
-        grammar: { level: this.pctToLevel(grammarPct), pct: grammarPct },
-        writing: { level: this.pctToLevel(writingPct), pct: writingPct },
-        vocabulary: { level: this.pctToLevel(vocabPct), pct: vocabPct, word_count: learnedWords },
-        listening: { level: this.pctToLevel(listeningPct), pct: listeningPct },
-        speaking: { level: this.pctToLevel(speakingPct), pct: speakingPct },
+        reading: skill('reading'),
+        grammar: skill('grammar'),
+        writing: skill('writing'),
+        vocabulary: { ...skill('vocabulary'), word_count: learnedWords },
+        listening: skill('listening'),
+        speaking: skill('speaking'),
       },
       vocabulary: {
         total: learnedWords,

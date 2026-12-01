@@ -33,6 +33,10 @@ export interface SpeakingItem {
   fixes: SpeakingFix[];
   /** Baholangandan keyin qayta topshirilgan */
   resubmitted: boolean;
+  /** Imtihon formati: Part (p1_1 | p1_2 | p2 | p3) — teacher topshirig'idan, server qo'yadi */
+  part?: string | null;
+  /** Imtihon formati: savol bilan ko'rsatilgan rasmlar (`/uploads/...`) — teacher baholashda ko'radi */
+  images?: string[];
 }
 
 export enum SpeakingStatus {
@@ -72,7 +76,7 @@ export class SpeakingSubmission extends BaseEntity {
   @Column({ type: 'varchar', length: 200, name: 'title', nullable: true })
   title: string | null;
 
-  /** `questions` — savol-javob, `monologue` — bitta mavzuda gapirish */
+  /** `questions` — savol-javob, `monologue` — bitta mavzuda gapirish, `exam` — Part 1.1–3 formati */
   @Column({ type: 'varchar', length: 20, name: 'kind', default: 'questions' })
   kind: string;
 

@@ -313,6 +313,42 @@ Table listening_transcripts {
 
   indexes { listening_id }
 }
+
+// ─── SPEAKING TOPSHIRIG'I (teacher → Speaking bloki) ─────────
+Table lesson_speaking_tasks {
+  id           uuid    [pk, default: `gen_random_uuid()`]
+  lesson_id    uuid    [not null, unique, ref: > lessons.id, note: 'ON DELETE CASCADE · darsga bitta']
+  title        varchar [not null, default: '']
+  kind         varchar [not null, default: 'questions', note: 'questions | monologue']
+  instructions text
+  questions    jsonb   [not null, default: '[]', note: '[{no, q, starters[]}] — speaking_submissions.items.no shunga bog`liq']
+  hint         jsonb   [note: '{label, chips:[{tone, text}]}']
+  sample       jsonb   [note: 'monolog namunasi {title, paragraphs[]}']
+  max_sec      int     [not null, default: 45]
+  min_words    int     [not null, default: 2]
+  order_index  int     [not null, default: 0, note: 'boshqa bloklar bilan umumiy tartib']
+  created_at   timestamptz [default: `now()`]
+  updated_at   timestamptz [default: `now()`]
+}
+
+// ─── VIDEO MATERIAL (teacher → Video bloki) ──────────────────
+Table lesson_videos {
+  id               uuid    [pk, default: `gen_random_uuid()`]
+  lesson_id        uuid    [not null, ref: > lessons.id, note: 'ON DELETE CASCADE']
+  title            varchar [not null, default: '']
+  description      text
+  source           varchar [not null, default: 'upload', note: 'upload | youtube']
+  video_url        varchar [note: '/uploads/videos/... yoki YouTube havolasi']
+  youtube_id       varchar [note: 'source=youtube bo`lsa']
+  duration_seconds int
+  thumbnail_url    varchar
+  chapters         jsonb   [note: '[{t: soniya, label}] — vaqt belgilari']
+  order_index      int     [not null, default: 0, note: 'reading/listening/quiz bilan umumiy tartib']
+  created_at       timestamptz [default: `now()`]
+  updated_at       timestamptz [default: `now()`]
+
+  indexes { lesson_id }
+}
 //✅
 Table listening_questions {
   id                  uuid   [pk, default: `gen_random_uuid()`]
@@ -513,6 +549,7 @@ Table lesson_progress {
   listening_score  int    [note: '0–100, null = bu darsda yo\'q']
   reading_score    int    [note: '0–100, null = bu darsda yo\'q']
   speaking_score   int    [note: '0–100, null = bu darsda yo\'q']
+  writing_score    int    [note: '0–100, baholangan writing ishlari o\'rtachasi']
   time_spent_sec   int    [default: 0]
   attempts         int    [default: 1]
   completed_at     timestamptz
@@ -856,8 +893,80 @@ Table messages {
 }
 
 // ============================================================
-// TUGADI — 46 jadval + 22 enum.
+// TUGADI — 48 jadval + 22 enum.
 // Delete qoidalari `note: 'ON DELETE ...'` sifatida (dbdiagram parseri
 // inline `delete:` ni qo'llab-quvvatlamaydi; enumlar ko'p-qatorli bo'lishi shart).
 // Kod ↔ DBML moslashtirish ro'yxati: SQL/CODE_SYNC.md
 // ============================================================
+
+// ─── WRITING (2026-11) — milliy sertifikat formati ───────────────────────────
+Table lesson_writing_tasks {
+  id           uuid   [pk, default: `gen_random_uuid()`]
+  lesson_id    uuid   [not null, ref: > lessons.id]
+  kind         varchar(10) [not null, note: 'part1 (1.1 + 1.2) | part2']
+  context      text   [note: 'Part 1: vaziyat; Part 2: kontekst + savol + topshiriq']
+  source_text  text   [note: 'Part 1: kelgan xat']
+  genre        varchar(20) [note: 'Part 2: blog | forum | article']
+  items        jsonb  [not null, default: '[]', note: '[{no, title, prompt, minWords, maxWords, sample}]']
+  order_index  int    [not null, default: 0]
+  created_at   timestamptz [default: `now()`]
+  updated_at   timestamptz [default: `now()`]
+
+  indexes {
+    (lesson_id, kind) [unique]
+  }
+}
+
+Table writing_submissions {
+  id             uuid   [pk, default: `gen_random_uuid()`]
+  user_id        uuid   [not null, ref: > users.id]
+  lesson_id      uuid   [not null, ref: > lessons.id]
+  task_id        uuid   [ref: > lesson_writing_tasks.id, note: 'topshiriq o\'chsa NULL']
+  item_no        varchar(10) [not null, note: '1.1 | 1.2 | 2']
+  title          varchar(200)
+  prompt         text
+  min_words      int    [not null, default: 0]
+  max_words      int    [not null, default: 0]
+  text           text   [not null]
+  word_count     int    [not null, default: 0]
+  time_spent_sec int    [not null, default: 0]
+  status         varchar(20) [not null, default: 'pending', note: 'pending | returned | graded']
+  scores         jsonb  [not null, default: '{}', note: '{task, grammar, vocabulary, coherence, mechanics} 0–5']
+  fixes          jsonb  [not null, default: '[]', note: '[{wrong, right, kind, note}]']
+  comment        text
+  percent        int    [note: 'ballar yig\'indisi / 25']
+  coins          int    [not null, default: 0]
+  submitted_at   timestamptz [not null]
+  graded_at      timestamptz
+  graded_by      uuid
+  seen_at        timestamptz
+  created_at     timestamptz [default: `now()`]
+  updated_at     timestamptz [default: `now()`]
+
+  indexes {
+    (user_id, task_id, item_no) [unique]
+    (status, submitted_at)
+    lesson_id
+  }
+}
+
+// (2026-11) AI OVOZLAR — teacher «AI» sahifasi (ElevenLabs). Migratsiya 1792000000000-AddTtsVoices
+Table tts_voices {
+  id            uuid         [pk, default: `gen_random_uuid()`]
+  voice_id      varchar(64)  [not null, unique, note: 'ElevenLabs ovoz ID si']
+  name          varchar(80)  [not null]
+  gender        varchar(20)  [note: 'female | male | neutral']
+  accent        varchar(60)
+  description   varchar(300)
+  preview_url   varchar(500) [note: 'ElevenLabs namuna fayli (voices_read ruxsati bo\'lsa)']
+  created_at    timestamptz  [default: `now()`]
+  updated_at    timestamptz  [default: `now()`]
+
+  Note: 'Ko\'pi bilan 30 ta (servisda tekshiriladi)'
+}
+
+Table tts_section_voices {
+  section     varchar(30) [pk, note: 'vocabulary (keyin reading | listening | speaking)']
+  voice_ref   uuid        [not null, ref: > tts_voices.id, note: 'ON DELETE RESTRICT — tanlangan ovozni o\'chirib bo\'lmaydi']
+  updated_at  timestamptz [default: `now()`]
+}

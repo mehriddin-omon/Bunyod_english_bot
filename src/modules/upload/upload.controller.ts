@@ -145,7 +145,7 @@ export class UploadController {
           cb(new BadRequestException('Faqat video fayllar qabul qilinadi (mp4, webm, ogg, mov)'), false);
         }
       },
-      limits: { fileSize: 200 * 1024 * 1024 },
+      limits: { fileSize: 5 * 1024 * 1024 * 1024 },
     }),
   )
   uploadVideo(@UploadedFile() file: Express.Multer.File) {
@@ -164,7 +164,7 @@ export class UploadController {
           cb(new BadRequestException('Faqat video fayllar qabul qilinadi (mp4, webm, ogg, mov)'), false);
         }
       },
-      limits: { fileSize: 200 * 1024 * 1024 },
+      limits: { fileSize: 5 * 1024 * 1024 * 1024 },
     }),
   )
   updateVideo(@UploadedFile() file: Express.Multer.File, @Body('oldUrl') oldUrl: string) {

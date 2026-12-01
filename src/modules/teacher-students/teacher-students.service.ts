@@ -284,6 +284,51 @@ export class TeacherStudentsService {
   }
 
   // ────────────────────────────────────────────────────────────────────────
+  // GET /teacher/students/weekly-activity — Bosh sahifa «Haftalik faollik» kartasi.
+  // Joriy hafta (Toshkent, dushanba 00:00) har kuni: dars progressi yoki mashq natijasi
+  // yozgan o'quvchilar ulushi. Teacher — o'z guruhlari a'zolari, admin — hamma guruh a'zolari.
+  // Mehmonlar hisobga olinmaydi.
+  // ────────────────────────────────────────────────────────────────────────
+  async getWeeklyActivity(userId: string, role: Role) {
+    const isAdmin = role === Role.admin || role === Role.superAdmin;
+    const rows: { day: number; active: number; total: number }[] = await this.userRepo.query(
+      `WITH members AS (
+         SELECT DISTINCT m.user_id
+           FROM group_members m
+           JOIN groups g ON g.id = m.group_id
+           JOIN users u ON u.id = m.user_id AND u.is_guest = false AND u.role = 'student'
+          WHERE $1::boolean OR g.teacher_id = $2
+       ),
+       wk AS (SELECT (date_trunc('week', now() AT TIME ZONE 'Asia/Tashkent') AT TIME ZONE 'Asia/Tashkent') AS start),
+       acts AS (
+         SELECT p.user_id, p.updated_at AS at FROM lesson_progress p, wk WHERE p.updated_at >= wk.start
+         UNION ALL
+         SELECT r.user_id, r.created_at FROM exercise_results r, wk WHERE r.created_at >= wk.start
+       )
+       SELECT d.day::int AS day,
+              (SELECT count(DISTINCT a.user_id) FROM acts a JOIN members mm ON mm.user_id = a.user_id
+                WHERE ((a.at AT TIME ZONE 'Asia/Tashkent')::date - (wk.start AT TIME ZONE 'Asia/Tashkent')::date) = d.day)::int AS active,
+              (SELECT count(*) FROM members)::int AS total
+         FROM generate_series(0, 6) AS d(day), wk`,
+      [isAdmin, userId],
+    );
+    // Bugungi kun indeksi (0 = dushanba) — kelajak kunlari bo'sh ko'rsatiladi
+    const [{ today }] = await this.userRepo.query(
+      `SELECT (EXTRACT(ISODOW FROM now() AT TIME ZONE 'Asia/Tashkent')::int - 1) AS today`,
+    );
+    const total = rows[0]?.total ?? 0;
+    return {
+      totalStudents: total,
+      today: Number(today),
+      days: rows.map((r) => ({
+        day: r.day,
+        active: r.day > Number(today) ? null : r.active,
+        percent: r.day > Number(today) || !total ? null : Math.round((r.active / total) * 100),
+      })),
+    };
+  }
+
+  // ────────────────────────────────────────────────────────────────────────
   // GET /teacher/students/roster?search=
   //
   // Teacher uchun "o'quvchilar" = markazdagi role='student' bo'lgan BARCHA

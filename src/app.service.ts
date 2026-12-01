@@ -4,6 +4,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { config, corsConfig } from './config';
 import helmet from 'helmet';
+import { runWithRequestMemo } from './common/services/request-memo';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
 import { existsSync, mkdirSync } from 'fs';
 import { join } from 'path';
@@ -20,7 +21,7 @@ export default class Application {
 
   public static async main(): Promise<void> {
     const uploadsDir = join(process.cwd(), 'uploads');
-    for (const sub of ['audio', 'images', 'videos', 'documents', 'speaking']) {
+    for (const sub of ['audio', 'images', 'videos', 'documents', 'speaking', 'tts']) {
       const dir = join(uploadsDir, sub);
       if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     }
@@ -44,6 +45,10 @@ export default class Application {
     app.useStaticAssets(uploadsDir, { prefix: '/uploads' });
     const environment = config.NODE_ENV || 'development';
     app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+    // GET so'rov ichida takror hisoblarni bir marta bajarish (request-memo.ts)
+    app.use((req: { method: string }, _res: unknown, next: () => void) =>
+      req.method === 'GET' ? runWithRequestMemo(next) : next(),
+    );
     app.enableCors(corsConfig[environment]);
     app.useGlobalFilters(new GlobalExceptionFilter());
 

@@ -386,8 +386,32 @@ export class VocabularyCoinTestService {
   }
 
   /**
-   * Bitta so'zga javob. Vaqt SERVERDA tekshiriladi: karta berilganidan
-   * (`lastServedAt`) 10 s + tarmoq zaxirasi o'tgan bo'lsa — xato.
+   * Navbatdagi karta ilovada ko'rsatildi («Keyingi so'z» bosildi / o'zi o'tdi) —
+   * taymer shu paytdan boshlanadi. Har kartaga BIR MARTA yoziladi (qayta chaqirib
+   * vaqtni cho'zib bo'lmaydi). 1-karta uchun shart emas (start vaqti).
+   */
+  async served(userId: string, testId: string, pairId: string) {
+    const test = await this.testRepo.findOne({ where: { id: testId, userId } });
+    if (!test) throw new NotFoundException('Sinov topilmadi');
+    if (test.status !== CoinTestStatus.in_progress) {
+      throw new BadRequestException('Bu sinov allaqachon tugagan');
+    }
+    const card = test.cards[test.currentIndex];
+    if (!card || card.pairId !== pairId) {
+      throw new BadRequestException("Navbatdagi so'z boshqa — ilova sinov bilan mos emas");
+    }
+    if (!card.servedAt && card.answeredAt == null) {
+      const now = new Date();
+      card.servedAt = now.toISOString();
+      test.lastServedAt = now;
+      await this.testRepo.save(test);
+    }
+    return { index: test.currentIndex, servedAt: card.servedAt };
+  }
+
+  /**
+   * Bitta so'zga javob. Vaqt SERVERDA tekshiriladi: karta ko'rsatilganidan
+   * (`card.servedAt`, eski ilovada `lastServedAt`) 15 s + tarmoq zaxirasi o'tgan bo'lsa — xato.
    * `answer = null` — ilovadagi taymer tugadi.
    */
   async answer(userId: string, testId: string, pairId: string, answer: string | null) {
@@ -404,7 +428,12 @@ export class VocabularyCoinTestService {
     }
 
     const now = new Date();
-    const servedAt = test.lastServedAt ? new Date(test.lastServedAt).getTime() : test.createdAt.getTime();
+    // Taymer — karta ilovada ko'rsatilgan paytdan (`served`); eski ilovada — oldingi javobdan
+    const servedAt = card.servedAt
+      ? new Date(card.servedAt).getTime()
+      : test.lastServedAt
+        ? new Date(test.lastServedAt).getTime()
+        : test.createdAt.getTime();
     const elapsedSec = (now.getTime() - servedAt) / 1000;
     const lateOnServer = elapsedSec > COIN_TEST_RULES.timeLimitSec + COIN_TEST_RULES.serverSlackSec;
     const expected = expectedAnswerOf(card);

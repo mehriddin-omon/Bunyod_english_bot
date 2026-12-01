@@ -9,20 +9,20 @@ const PLAY_URL = 'https://play.google.com/store/apps/details?id=uz.lenguara.app'
 const MSG = {
   askContact: (name: string) =>
     `Assalomu alaykum, ${name}! 👋\n\n` +
-    'DinoEnglish — ingliz tilini o\'rganish ilovasi.\n\n' +
+    'EduStar — ingliz tilini o\'rganish ilovasi.\n\n' +
     "Ro'yxatdan o'tish uchun pastdagi «📱 Telefon raqamni yuborish» tugmasini bosing. " +
     'Raqamingiz faqat sizni tanish va akkauntingizni tiklash uchun ishlatiladi.',
   contactButton: '📱 Telefon raqamni yuborish',
   confirmed: (name: string) =>
     `✅ ${name}, kirish tasdiqlandi!\n\n` +
-    "Endi DinoEnglish ilovasiga QAYTING (telefondagi «orqaga» tugmasi yoki ochiq ilovalar ro'yxati) — " +
+    "Endi EduStar ilovasiga QAYTING (telefondagi «orqaga» tugmasi yoki ochiq ilovalar ro'yxati) — " +
     "u sizni o'zi kiritadi. Ilovani Play Market orqali qayta ochmang: kutib turgan kirish uziladi.",
   registered: (name: string) =>
     `✅ Rahmat, ${name}! Ro'yxatdan o'tdingiz.\n\n` +
-    "DinoEnglish ilovasida «Telegram orqali kirish» tugmasini bosing.",
+    "EduStar ilovasida «Telegram orqali kirish» tugmasini bosing.",
   welcomeBack: (name: string) =>
     `Xush kelibsiz, ${name}! 👋\n\n` +
-    "Ilovaga kirish uchun DinoEnglish'da «Telegram orqali kirish» tugmasini bosing.",
+    "Ilovaga kirish uchun EduStar'da «Telegram orqali kirish» tugmasini bosing.",
   appButton: '📲 Ilovani ochish',
   expired: "⏳ Bu havolaning muddati tugagan. Ilovada «Telegram orqali kirish» tugmasini qayta bosing.",
   invalid: "Havola noto'g'ri. Ilovadan qaytadan urinib ko'ring.",
@@ -30,12 +30,12 @@ const MSG = {
   blocked: "Hisobingiz bloklangan. O'qituvchingizga murojaat qiling.",
   error: "Xatolik yuz berdi. Birozdan keyin qayta urinib ko'ring.",
   help:
-    "Bu bot DinoEnglish ilovasiga kirish va ro'yxatdan o'tish uchun.\n\n" +
+    "Bu bot EduStar ilovasiga kirish va ro'yxatdan o'tish uchun.\n\n" +
     "/start — ro'yxatdan o'tish",
 };
 
 /**
- * DinoEnglish Telegram boti (telegraf, long polling) — API jarayoni ichida ishlaydi.
+ * EduStar Telegram boti (telegraf, long polling) — API jarayoni ichida ishlaydi.
  * Bot nomi (@...) tokendan `getMe()` bilan o'zi aniqlanadi — kodda yozilmaydi.
  * `.env`: DINOENGLISH_BOT_TOKEN (berilmasa bot o'chiq, qolgan API ishlayveradi),
  * DINOENGLISH_BOT_POLLING=false — tokenni bilib turib pollingni o'chirish (masalan lokal dev

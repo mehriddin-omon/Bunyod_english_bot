@@ -1,4 +1,4 @@
-import { IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
+import { IsInt, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
 
 export class UpdateLessonDto {
   @IsOptional()
@@ -16,10 +16,6 @@ export class UpdateLessonDto {
   @IsOptional()
   @IsString()
   cefrLevel?: string | null;
-
-  @IsOptional()
-  @IsUUID()
-  groupId?: string | null;
 
   /** Taxminiy vaqt, daqiqa (test konstruktoridagi «Vaqt») */
   @IsOptional()

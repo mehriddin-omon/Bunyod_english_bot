@@ -81,11 +81,28 @@ export class LessonsController {
     return this.lessonsService.getLessonContent(lessonId);
   }
 
+  /** GET /lessons/:lessonId/videos — dars video materiallari */
+  @Get(':lessonId/videos')
+  @UseGuards(LessonAccessGuard)
+  async getLessonVideos(@Param('lessonId') lessonId: string) {
+    return this.lessonsService.getLessonVideos(lessonId);
+  }
+
   /** GET /lessons/:lessonId/blocks */
   @Get(':lessonId/blocks')
   @UseGuards(LessonAccessGuard)
   async getLessonBlocks(@Param('lessonId') lessonId: string) {
     return this.lessonsService.getLessonBlocks(lessonId);
+  }
+
+  /**
+   * GET /lessons/:lessonId/my-answers — o'quvchining qolip mashqlaridagi saqlangan javoblari,
+   * urinishlar soni va coini (ilova mashqni ochganda natijani tiklaydi)
+   */
+  @Get(':lessonId/my-answers')
+  @UseGuards(LessonAccessGuard)
+  async getMyAnswers(@Param('lessonId') lessonId: string, @Req() req: any) {
+    return this.answersService.getMyAnswers(lessonId, req.user.sub);
   }
 
   /**
@@ -97,7 +114,12 @@ export class LessonsController {
   async submitBlock(
     @Param('lessonId') lessonId: string,
     @Param('blockId') blockId: string,
-    @Body() body: { answers?: { questionId?: string; itemId?: string; answer: string }[] },
+    @Body()
+    body: {
+      answers?: { questionId?: string; itemId?: string; answer: string }[];
+      /** urinish sanalmaydigan mashqlar (runner yakunida qayta yuborilgan) */
+      skipAttemptFor?: string[];
+    },
     @Req() req: any,
   ) {
     return this.answersService.submitBlock(
@@ -105,6 +127,7 @@ export class LessonsController {
       blockId,
       req.user.sub,
       LessonsController.normalizeAnswers(body?.answers),
+      Array.isArray(body?.skipAttemptFor) ? body.skipAttemptFor.filter((x) => typeof x === 'string') : [],
     );
   }
 

@@ -974,8 +974,6 @@ function mcqOptions(opts: string[], correct: string) {
 }
 
 /** Bazada published dars yetarli bo'lsa — shularni ishlatamiz, aks holda yaratamiz */
-let lessonsCreatedByScript = false;
-
 async function ensureLessons(): Promise<LessonRow[]> {
   const existing: LessonRow[] = await ds.query(
     `SELECT l.id, l.lesson_name AS "lessonName", l.order_index AS "orderIndex", l.unit_id AS "unitId"
@@ -1015,17 +1013,16 @@ async function ensureLessons(): Promise<LessonRow[]> {
     const id = uuid();
     const orderIndex = ((p.n - 1) % 12) + 1;
     lessonRows.push([
-      id, `Lesson ${p.n}. ${p.topic}`, UNIT_DEFS[unitIdx].cefr, null, unitIds[unitIdx],
+      id, `Lesson ${p.n}. ${p.topic}`, UNIT_DEFS[unitIdx].cefr, unitIds[unitIdx],
       orderIndex, 'published', p.family === 'exam' ? 45 : 20,
     ]);
     lessons.push({ id, lessonName: `Lesson ${p.n}. ${p.topic}`, orderIndex, unitId: unitIds[unitIdx] });
   }
   await insertMany('lessons',
-    ['id', 'lesson_name', 'cefr_level', 'group_id', 'unit_id', 'order_index', 'status', 'estimated_minutes'],
+    ['id', 'lesson_name', 'cefr_level', 'unit_id', 'order_index', 'status', 'estimated_minutes'],
     lessonRows);
 
   await buildLessonContent(lessons);
-  lessonsCreatedByScript = true;
   return lessons;
 }
 
@@ -2065,20 +2062,6 @@ async function seedStaffNotifications(owner: SeedUser, subTeachers: SeedUser[], 
       'created_at', 'updated_at'], rows);
 }
 
-/**
- * `lessons.group_id` — guruhga biriktirilgan maxsus dars ustuni.
- * Hech bir so'rov bu ustun bo'yicha filtrlamaydi, shuning uchun demo uchun
- * bir nechta darsga qiymat qo'yiladi (faqat skriptning O'ZI yaratgan darslarga —
- * sizning haqiqiy darslaringiz o'zgartirilmaydi).
- */
-async function linkGroupLessons(groups: SeedGroup[], lessons: LessonRow[]): Promise<void> {
-  if (!lessonsCreatedByScript || !groups.length || lessons.length < 3) return;
-  const targets = lessons.slice(-3);
-  for (let i = 0; i < targets.length; i++) {
-    await ds.query(`UPDATE lessons SET group_id = $1 WHERE id = $2`, [groups[i % groups.length].id, targets[i].id]);
-  }
-}
-
 // ═════════════════════════════════════════════════════════════════════════════
 //  9. REYTING (rank_weekly) — guruh ichida haftalik XP bo'yicha
 // ═════════════════════════════════════════════════════════════════════════════
@@ -2120,7 +2103,6 @@ async function main(): Promise<void> {
   await seedAssignments(groups, lessons);
   await seedMessages(groups, owner, admin);
   await seedStaffNotifications(owner, subTeachers, admin, groups);
-  await linkGroupLessons(groups, lessons);
   await computeRanks();
 
   log('\n─────────────────────────────────────────────');

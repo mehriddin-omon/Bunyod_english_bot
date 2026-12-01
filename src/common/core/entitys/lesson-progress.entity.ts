@@ -43,6 +43,10 @@ export class LessonProgress extends BaseEntity {
   @Column({ type: 'int', name: 'speaking_score', nullable: true })
   speakingScore: number | null;
 
+  /** Writing — shu darsdagi baholangan writing ishlari foizlari o'rtachasi (`writing_submissions`) */
+  @Column({ type: 'int', name: 'writing_score', nullable: true })
+  writingScore: number | null;
+
   @Column({ type: 'int', name: 'time_spent_sec', default: 0 })
   timeSpentSec: number;
 

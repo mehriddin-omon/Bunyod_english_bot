@@ -69,11 +69,11 @@ export class VocabularyTeacherController {
     return this.vocabularyService.getStudentAnalytics(studentId, lessonId);
   }
 
-  // ─── TTS qayta generatsiya (admin) ─────────────────────────────────────────
+  // ─── Talaffuz (ElevenLabs) — yo'q yoki eski Google ovozlarini to'ldirish ────
 
   @Post('admin/regenerate-tts')
-  @Roles(Role.admin)
-  regenerateMissingTts() {
-    return this.vocabularyService.regenerateMissingTts();
+  @Roles(Role.teacher, Role.admin)
+  regenerateMissingTts(@Query('lessonId') lessonId?: string) {
+    return this.vocabularyService.regenerateMissingTts(lessonId || undefined);
   }
 }

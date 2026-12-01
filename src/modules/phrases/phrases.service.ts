@@ -12,6 +12,7 @@ import { PhraseLike } from 'src/common/core/entitys/phrase-like.entity';
 import { PhraseComment } from 'src/common/core/entitys/phrase-comment.entity';
 import { PhraseCommentLike } from 'src/common/core/entitys/phrase-comment-like.entity';
 import { User } from 'src/common/core/entitys/user.entity';
+import { TtsService } from '../tts/tts.service';
 import { CreatePhraseDto, UpdatePhraseDto } from './dto';
 
 /** Lentada bir martada nechta ibora qaytadi */
@@ -67,7 +68,14 @@ export class PhrasesService {
     @InjectRepository(PhraseCommentLike)
     private readonly commentLikeRepo: Repository<PhraseCommentLike>,
     @InjectRepository(User) private readonly userRepo: Repository<User>,
+    private readonly tts: TtsService,
   ) {}
+
+  /** Ibora va misol gaplar talaffuzi — fonda (javobni kutdirmaydi), keyin o'quvchi keshdan oladi */
+  private warmTts(phrase: Phrase, userId: string | null): void {
+    const texts = [phrase.text, ...(phrase.examples ?? []).map((e) => e.en)];
+    void this.tts.ensureMany(texts, userId).catch(() => undefined);
+  }
 
   // ─── Yordamchilar ──────────────────────────────────────────────────────────
 
@@ -449,7 +457,7 @@ export class PhrasesService {
     const meaningUz = (dto.meaningUz ?? '').trim();
     if (!text) throw new BadRequestException('Ibora matni kerak');
     if (!meaningUz) throw new BadRequestException("O'zbekcha ma'no kerak");
-    return this.phraseRepo.save(
+    const saved = await this.phraseRepo.save(
       this.phraseRepo.create({
         text,
         meaningUz,
@@ -463,6 +471,8 @@ export class PhrasesService {
         createdBy: userId,
       }),
     );
+    this.warmTts(saved, userId);
+    return saved;
   }
 
   async update(id: string, dto: UpdatePhraseDto): Promise<Phrase> {
@@ -477,7 +487,9 @@ export class PhrasesService {
     if (dto.videoDurationSec !== undefined) phrase.videoDurationSec = dto.videoDurationSec ?? null;
     if (dto.status !== undefined) phrase.status = dto.status;
     if (dto.publishAt !== undefined) phrase.publishAt = new Date(dto.publishAt);
-    return this.phraseRepo.save(phrase);
+    const saved = await this.phraseRepo.save(phrase);
+    this.warmTts(saved, null);
+    return saved;
   }
 
   async remove(id: string): Promise<{ ok: true }> {

@@ -39,6 +39,7 @@ const SECTION_LABEL: Record<string, string> = {
   listening: 'Listening',
   quiz: 'Test',
   speaking: 'Speaking',
+  writing: 'Writing',
 };
 
 /** Lug'at bosqichlari — ilovadagi `constants/vocabStages.ts` nomlari bilan bir xil */
@@ -123,7 +124,7 @@ export class StudentLessonDetailService {
       `SELECT l.id, l.order_index, l.lesson_name,
               u.number AS unit_number, u.title AS unit_title,
               lp.id AS progress_id, lp.status, lp.score, lp.grammar_score, lp.vocabulary_score, lp.reading_score,
-              lp.listening_score, lp.quiz_score, lp.speaking_score,
+              lp.listening_score, lp.quiz_score, lp.speaking_score, lp.writing_score,
               lp.time_spent_sec::int AS time_spent_sec, lp.attempts::int AS attempts, lp.completed_at
          FROM lessons l
          LEFT JOIN units u ON u.id = l.unit_id
@@ -133,7 +134,7 @@ export class StudentLessonDetailService {
     );
     if (!lesson) throw new NotFoundException('Dars topilmadi');
 
-    const [resultRows, answerRows, vocab] = await Promise.all([
+    const [resultRows, answerRows, vocab, tplAttemptRows] = await Promise.all([
       this.ds.query(
         `SELECT exercise_key, attempt_number, percent, correct_count, total_count,
                 section_total, title, items, answered_at
@@ -161,6 +162,15 @@ export class StudentLessonDetailService {
         [studentId, lessonId],
       ),
       this.lessonScore.vocabulary(studentId, lessonId),
+      // Qolip mashqlari urinishlari (template_attempts) — har mashq necha marta ishlangani va natijalari
+      this.ds.query(
+        `SELECT exercise_id, attempt_number::int AS n, percent::int AS percent,
+                correct_count::int AS correct, total_count::int AS total, answered_at AS at
+           FROM template_attempts
+          WHERE user_id = $1 AND lesson_id = $2
+          ORDER BY answered_at ASC, attempt_number ASC`,
+        [studentId, lessonId],
+      ),
     ]);
 
     // Kartalar va ball — bitta formula (utils/lesson-score.ts): ball = kartalar o'rtachasi.
@@ -172,6 +182,7 @@ export class StudentLessonDetailService {
       listeningScore: lesson.listening_score,
       quizScore: lesson.quiz_score,
       speakingScore: lesson.speaking_score,
+      writingScore: lesson.writing_score,
       vocabularyPercent: vocab.percent,
     };
     const cards = sectionScores(scoreInput);
@@ -203,7 +214,7 @@ export class StudentLessonDetailService {
       grammar: await this.buildGrammar(resultRows.filter((r) => this.sectionOf(r) === 'grammar')),
       listening: await this.buildGrammar(resultRows.filter((r) => this.sectionOf(r) === 'listening')),
       reading: await this.buildGrammar(resultRows.filter((r) => this.sectionOf(r) === 'reading')),
-      blocks: this.buildBlocks(answerRows),
+      blocks: this.buildBlocks(answerRows, tplAttemptRows),
     };
   }
 
@@ -661,7 +672,14 @@ export class StudentLessonDetailService {
 
   // ── Reading / Listening / Test (bazadagi bloklar) ───────────────────────
 
-  private buildBlocks(rows: any[]) {
+  private buildBlocks(rows: any[], attemptRows: any[] = []) {
+    type TplAttempt = { n: number; percent: number; correct: number; total: number; at: string };
+    const attemptsByEx = new Map<string, TplAttempt[]>();
+    for (const a of attemptRows) {
+      const list = attemptsByEx.get(a.exercise_id) ?? [];
+      list.push({ n: Number(a.n), percent: Number(a.percent), correct: Number(a.correct), total: Number(a.total), at: a.at });
+      attemptsByEx.set(a.exercise_id, list);
+    }
     const blocks = new Map<
       string,
       {
@@ -694,6 +712,7 @@ export class StudentLessonDetailService {
     return [...blocks.values()].map((b) => {
       const exercises = [...b.exercises.values()].map((e) => {
         const graded = e.items.filter((i) => !i.ungraded);
+        const tries = attemptsByEx.get(e.id) ?? [];
         return {
           id: e.id,
           title: e.title,
@@ -701,6 +720,13 @@ export class StudentLessonDetailService {
           correct: graded.filter((i) => i.ok).length,
           answered: graded.length,
           items: e.items,
+          /** Necha marta ishlangan (urinish tarixi bo'lmagan eski javob — 1) */
+          attemptsCount: tries.length || 1,
+          firstPercent: tries[0]?.percent ?? null,
+          bestPercent: tries.length ? Math.max(...tries.map((t) => t.percent)) : null,
+          lastAt: tries[tries.length - 1]?.at ?? null,
+          // Juda ko'p urinishda: birinchi + oxirgi 9 tasi
+          attempts: tries.length > 10 ? [tries[0], ...tries.slice(-9)] : tries,
         };
       });
       const correct = exercises.reduce((s, e) => s + e.correct, 0);

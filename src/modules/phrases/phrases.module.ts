@@ -6,6 +6,7 @@ import { PhraseLike } from 'src/common/core/entitys/phrase-like.entity';
 import { PhraseComment } from 'src/common/core/entitys/phrase-comment.entity';
 import { PhraseCommentLike } from 'src/common/core/entitys/phrase-comment-like.entity';
 import { User } from 'src/common/core/entitys/user.entity';
+import { TtsModule } from '../tts/tts.module';
 import { PhrasesService } from './phrases.service';
 import { PhrasesController, PhrasesTeacherController } from './phrases.controller';
 
@@ -17,6 +18,8 @@ import { PhrasesController, PhrasesTeacherController } from './phrases.controlle
 @Module({
   imports: [
     GuardModule,
+    // TtsModule — ibora va misol gaplar saqlanganda talaffuz oldindan yaratiladi
+    TtsModule,
     TypeOrmModule.forFeature([Phrase, PhraseLike, PhraseComment, PhraseCommentLike, User]),
   ],
   providers: [PhrasesService],

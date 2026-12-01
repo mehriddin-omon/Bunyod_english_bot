@@ -78,7 +78,7 @@ export class GradeSpeakingDto {
 export interface SubmitSpeakingPayload {
   taskKey: string;
   title?: string | null;
-  kind?: 'questions' | 'monologue';
+  kind?: 'questions' | 'monologue' | 'exam';
   items: Array<{
     no: number;
     q: string;

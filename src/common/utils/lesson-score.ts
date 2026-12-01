@@ -5,7 +5,7 @@
  *     Grammatika = ishlangan har statik mashqning ENG YAXSHI foizi (+ bazadagi grammatika bloki) o'rtachasi —
  *                  ro'yxatda ko'rsatilgan hamma mashq, ekrandan olib tashlanganlari ham
  *     Lug'at     = mustahkam so'zlar / darsdagi so'zlar («mustahkam» — coinli sinovda to'g'ri)
- *     Reading, Listening, Test, Speaking = `lesson_progress` dagi ballar
+ *     Reading, Listening, Test, Speaking, Writing = `lesson_progress` dagi ballar
  *   Dars balli = kartalar o'rtachasi (faqat ishlangan bo'limlar, har karta yaxlitlangan qiymati bilan)
  *
  * Hech qaysi bo'lim ishlanmagan bo'lsa ball `null` (chaqiruvchi eski qiymatni qoldiradi).
@@ -26,12 +26,14 @@ export interface LessonScoreInput {
   listeningScore: number | null;
   quizScore: number | null;
   speakingScore?: number | null;
+  /** Baholangan writing ishlari o'rtachasi (`lesson_progress.writing_score`) */
+  writingScore?: number | null;
   /** `vocabularyPercent()` natijasi */
   vocabularyPercent?: number | null;
 }
 
 /** Kartalar tartibi — teacher paneldagi bilan bir xil */
-export const SECTION_KEYS = ['grammar', 'vocabulary', 'reading', 'listening', 'quiz', 'speaking'] as const;
+export const SECTION_KEYS = ['grammar', 'vocabulary', 'reading', 'listening', 'quiz', 'speaking', 'writing'] as const;
 export type SectionKey = (typeof SECTION_KEYS)[number];
 
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -91,6 +93,7 @@ export function sectionScores(input: LessonScoreInput): Record<SectionKey, numbe
     listening: round(staticSectionScore(input, 'listening') ?? input.listeningScore),
     quiz: round(input.quizScore),
     speaking: round(input.speakingScore),
+    writing: round(input.writingScore),
   };
 }
 

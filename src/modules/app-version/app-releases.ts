@@ -123,7 +123,7 @@ const NOTES_1_2_2: ReleaseNote[] = [
   {
     icon: 'star',
     title: 'Yangi nom va ko\'rinish',
-    text: "Ilova endi DinoEnglish — yangi nom, yangi ikonka va yangilangan ekranlar.",
+    text: "Ilova yangi nom, yangi ikonka va yangilangan ekranlarga ega bo'ldi.",
   },
   {
     icon: 'fix',
@@ -151,7 +151,22 @@ const NOTES_1_2_3: ReleaseNote[] = [
   },
 ];
 
+/** 1.2.4 — yangi nom EduStar, tuzatishlar va barqarorlik (2026-11) */
+const NOTES_1_2_4: ReleaseNote[] = [
+  {
+    icon: 'star',
+    title: 'Endi EduStar',
+    text: "Ilova yangi nom oldi — EduStar. Darslaringiz, coinlaringiz va natijalaringiz joyida qoldi.",
+  },
+  {
+    icon: 'fix',
+    title: 'Tuzatishlar',
+    text: "Ilova barqarorroq ishlaydi — topilgan xatolar tuzatildi.",
+  },
+];
+
 export const ANDROID_RELEASES: AppRelease[] = [
+  { versionCode: 11, versionName: '1.2.4', notes: NOTES_1_2_4 },
   { versionCode: 10, versionName: '1.2.3', notes: NOTES_1_2_3 },
   { versionCode: 9, versionName: '1.2.2', notes: NOTES_1_2_2 },
   { versionCode: 8, versionName: '1.2.1', notes: NOTES_1_2_1 },

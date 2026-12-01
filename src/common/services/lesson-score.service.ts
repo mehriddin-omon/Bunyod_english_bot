@@ -9,6 +9,7 @@ type BlockScores = {
   listeningScore: number | null;
   quizScore: number | null;
   speakingScore?: number | null;
+  writingScore?: number | null;
 };
 
 /**
@@ -79,6 +80,7 @@ export class LessonScoreService {
       listeningScore: blocks?.listeningScore ?? null,
       quizScore: blocks?.quizScore ?? null,
       speakingScore: blocks?.speakingScore ?? null,
+      writingScore: blocks?.writingScore ?? null,
       vocabularyPercent: vocab.percent,
     });
   }
@@ -109,7 +111,7 @@ export class LessonScoreService {
   async refresh(userId: string, lessonId: string): Promise<void> {
     try {
       const [p] = await this.ds.query(
-        `SELECT id, score, grammar_score, reading_score, listening_score, quiz_score, speaking_score
+        `SELECT id, score, grammar_score, reading_score, listening_score, quiz_score, speaking_score, writing_score
            FROM lesson_progress
           WHERE user_id = $1 AND lesson_id = $2`,
         [userId, lessonId],
@@ -121,6 +123,7 @@ export class LessonScoreService {
         listeningScore: p.listening_score,
         quizScore: p.quiz_score,
         speakingScore: p.speaking_score,
+        writingScore: p.writing_score,
       });
       if (score != null && score !== p.score) await this.saveScores([{ id: p.id, score }]);
     } catch (e) {

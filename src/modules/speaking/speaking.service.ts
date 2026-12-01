@@ -13,6 +13,8 @@ import { XpService } from '../gamification/xp.service';
 import { LessonScoreService } from 'src/common/services/lesson-score.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { GradeSpeakingDto, SubmitSpeakingPayload } from './dto/speaking.dto';
+import { LessonSpeakingTask } from 'src/common/core/entitys/lesson-speaking-task.entity';
+import { isTaskReady, toAppSpeaking } from 'src/common/utils/speaking-task';
 
 interface Viewer {
   sub: string;
@@ -21,7 +23,8 @@ interface Viewer {
 
 /** 3+ ball olgan savol = 1 coin (har savol uchun bir marta) */
 const COIN_MIN_SCORE = 3;
-const MAX_ITEMS = 20;
+// Imtihon formati: Part 1.1 va 1.2 da 10 tagacha savol + Part 2 + Part 3 = 22 yozuvgacha
+const MAX_ITEMS = 30;
 
 export const SPEAKING_UPLOAD_DIR = 'speaking';
 
@@ -67,6 +70,7 @@ export class SpeakingService {
 
   constructor(
     @InjectRepository(SpeakingSubmission) private readonly repo: Repository<SpeakingSubmission>,
+    @InjectRepository(LessonSpeakingTask) private readonly taskRepo: Repository<LessonSpeakingTask>,
     @InjectDataSource() private readonly ds: DataSource,
     private readonly xp: XpService,
     private readonly lessonScore: LessonScoreService,
@@ -74,6 +78,15 @@ export class SpeakingService {
   ) {}
 
   // ── O'quvchi ───────────────────────────────────────────────────────────
+
+  /**
+   * GET /speaking/lessons/:lessonId/task — teacher shu darsga bergan topshiriq (ilova `LocalSpeaking` shaklida)
+   * yoki null. Ilova uni o'zidagi tayyor kontentdan USTUN qo'yadi. Savolsiz (tayyor emas) topshiriq qaytmaydi.
+   */
+  async task(lessonId: string) {
+    const t = await this.taskRepo.findOne({ where: { lessonId } });
+    return t && isTaskReady(t) ? toAppSpeaking(t) : null;
+  }
 
   /** GET /speaking/lessons/:lessonId — mening ishim (yo'q bo'lsa null) */
   async mine(userId: string, lessonId: string) {
@@ -97,7 +110,10 @@ export class SpeakingService {
     }
     if (!p || typeof p !== 'object') throw new BadRequestException('payload kerak');
     const taskKey = str(p.taskKey, 60);
-    if (!taskKey || !/^lesson\d+:speaking$/.test(taskKey)) throw new BadRequestException("taskKey noto'g'ri");
+    // Ilova kontenti: `lessonN:speaking`, teacher bergan topshiriq: `task:<uuid>`
+    if (!taskKey || !/^(lesson\d+:speaking|task:[0-9a-f-]{36})$/i.test(taskKey)) {
+      throw new BadRequestException("taskKey noto'g'ri");
+    }
     if (!Array.isArray(p.items) || !p.items.length || p.items.length > MAX_ITEMS) {
       throw new BadRequestException("items noto'g'ri");
     }
@@ -106,7 +122,8 @@ export class SpeakingService {
       const no = Number(it?.no);
       if (!Number.isInteger(no) || no < 1 || no > 30 || seen.has(no)) throw new BadRequestException("Savol raqami noto'g'ri");
       seen.add(no);
-      const q = str(it.q, 500);
+      // Part 2 da 3 ta savol bitta yozuvda (qatorlar bilan)
+      const q = str(it.q, 1000);
       if (!q) throw new BadRequestException('Savol matni kerak');
       const dur = Number(it.durationSec);
       return {
@@ -121,7 +138,7 @@ export class SpeakingService {
     return {
       taskKey,
       title: str(p.title, 200),
-      kind: p.kind === 'monologue' ? 'monologue' : 'questions',
+      kind: p.kind === 'monologue' || p.kind === 'exam' ? p.kind : 'questions',
       items,
     };
   }
@@ -145,9 +162,26 @@ export class SpeakingService {
       const [lesson] = await this.ds.query(`SELECT id FROM lessons WHERE id = $1`, [lessonId]);
       if (!lesson) throw new NotFoundException('Dars topilmadi');
 
+      // Imtihon formati: Part va rasmlar teacher topshirig'idan (ilova yuborganiga ishonilmaydi)
+      const partOf = new Map<number, { part: string; images: string[] }>();
+      const taskId = /^task:(.+)$/.exec(payload.taskKey)?.[1];
+      if (taskId) {
+        const task = await this.taskRepo.findOne({ where: { id: taskId, lessonId } });
+        if (task?.kind === 'exam') {
+          for (const q of task.questions ?? []) {
+            if (!q.part) continue;
+            partOf.set(q.no, { part: q.part, images: task.parts?.find((x) => x.type === q.part)?.images ?? [] });
+          }
+        }
+      }
+
       const existing = await this.repo.findOne({ where: { userId, lessonId } });
-      const oldByNo = new Map<number, SpeakingItem>((existing?.items ?? []).map((i) => [i.no, i]));
-      const wasGraded = existing?.status === SpeakingStatus.graded;
+      // Topshiriq almashgan (masalan teacher darsga o'z speakingini bergan) — eski javoblar yangi savollarga
+      // bog'lanmaydi: hammasi qaytadan yuboriladi, eski fayllar o'chadi
+      const sameTask = !!existing && existing.taskKey === payload.taskKey;
+      const prevItems = existing?.items ?? [];
+      const oldByNo = new Map<number, SpeakingItem>((sameTask ? prevItems : []).map((i) => [i.no, i]));
+      const wasGraded = sameTask && existing?.status === SpeakingStatus.graded;
 
       const items: SpeakingItem[] = payload.items.map((p) => {
         const file = fileByNo.get(p.no);
@@ -169,16 +203,17 @@ export class SpeakingService {
           tags: [],
           fixes: [],
           resubmitted: wasGraded || old?.score != null,
+          ...(partOf.has(p.no) ? partOf.get(p.no) : {}),
         };
       });
-      // Ilovadan olib tashlangan savollar — fayli o'chiriladi
-      for (const [no, old] of oldByNo) {
-        if (!items.some((i) => i.no === no)) removeUpload(old.audioUrl);
+      // Olib tashlangan savollar (yoki eski topshiriq) — fayli o'chiriladi
+      for (const old of prevItems) {
+        if (old.audioUrl && !items.some((i) => i.audioUrl === old.audioUrl)) removeUpload(old.audioUrl);
       }
       items.sort((a, b) => a.no - b.no);
 
       const changed = items.some((i) => fileByNo.has(i.no));
-      if (!changed && existing) return this.studentView(existing);
+      if (!changed && existing && sameTask) return this.studentView(existing);
 
       const now = new Date();
       const row = existing ?? this.repo.create({ userId, lessonId, coins: 0 });
@@ -230,6 +265,7 @@ export class SpeakingService {
         score: i.score,
         fixes: i.fixes ?? [],
         resubmitted: !!i.resubmitted,
+        part: i.part ?? null,
       })),
     };
   }
@@ -293,6 +329,81 @@ export class SpeakingService {
       page,
       limit,
       items: rows.map((r: any) => this.rowView(r)),
+    };
+  }
+
+  /**
+   * GET /teacher/speaking/stats — Speaking sahifasi Bento kartalari uchun yig'indi.
+   * Hafta/kun — Toshkent bo'yicha (dushanba 00:00). Ko'rinish — `list` bilan bir xil (VISIBLE_SQL).
+   */
+  /** Dars muharriri «Speaking» tabi: shu darsdagi ishlar (ko'rinish — navbat bilan bir xil) */
+  async lessonStats(viewer: Viewer, lessonId: string) {
+    const [row] = await this.ds.query(
+      `SELECT count(*)::int AS submitted, count(*) FILTER (WHERE s.status = $4)::int AS pending
+         FROM speaking_submissions s
+        WHERE s.lesson_id = $3 AND ${VISIBLE_SQL('s.user_id')}`,
+      [viewer.sub, isAdmin(viewer), lessonId, SpeakingStatus.pending],
+    );
+    return { submitted: row?.submitted ?? 0, pending: row?.pending ?? 0 };
+  }
+
+  async stats(viewer: Viewer) {
+    const params: unknown[] = [viewer.sub, isAdmin(viewer)];
+    const WEEK = `(date_trunc('week', now() AT TIME ZONE 'Asia/Tashkent') AT TIME ZONE 'Asia/Tashkent')`;
+    const DAY = `(date_trunc('day', now() AT TIME ZONE 'Asia/Tashkent') AT TIME ZONE 'Asia/Tashkent')`;
+    const [[head], dist, tags] = await Promise.all([
+      this.ds.query(
+        `SELECT
+           count(*) FILTER (WHERE s.status = $3)::int AS pending,
+           count(*) FILTER (WHERE s.status = $3 AND EXISTS (
+             SELECT 1 FROM jsonb_array_elements(s.items) i
+              WHERE (i->>'resubmitted')::boolean IS TRUE AND i->>'score' IS NULL))::int AS resubmitted,
+           min(s.submitted_at) FILTER (WHERE s.status = $3) AS oldest_pending_at,
+           count(*) FILTER (WHERE s.status = $4 AND s.graded_at >= ${DAY})::int AS graded_today,
+           count(*) FILTER (WHERE s.status = $4 AND s.graded_at >= ${WEEK})::int AS graded_week,
+           COALESCE(sum(s.coins) FILTER (WHERE s.status = $4 AND s.graded_at >= ${WEEK}), 0)::int AS coins_week
+           FROM speaking_submissions s
+          WHERE ${VISIBLE_SQL('s.user_id')}`,
+        [...params, SpeakingStatus.pending, SpeakingStatus.graded],
+      ),
+      this.ds.query(
+        `SELECT (i->>'score')::int AS score, count(*)::int AS n
+           FROM speaking_submissions s, jsonb_array_elements(s.items) i
+          WHERE s.graded_at >= ${WEEK} AND i->>'score' IS NOT NULL AND ${VISIBLE_SQL('s.user_id')}
+          GROUP BY 1`,
+        params,
+      ),
+      this.ds.query(
+        `SELECT t AS tag, count(*)::int AS n
+           FROM speaking_submissions s, jsonb_array_elements(s.items) i, jsonb_array_elements_text(
+             CASE WHEN jsonb_typeof(i->'tags') = 'array' THEN i->'tags' ELSE '[]'::jsonb END) t
+          WHERE s.graded_at >= ${WEEK} AND ${VISIBLE_SQL('s.user_id')}
+          GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 6`,
+        params,
+      ),
+    ]);
+
+    const distribution = [1, 2, 3, 4, 5].map((score) => ({
+      score,
+      count: Number(dist.find((d: any) => Number(d.score) === score)?.n ?? 0),
+    }));
+    const scored = distribution.reduce((a, d) => a + d.count, 0);
+    const avgScore = scored
+      ? Math.round((distribution.reduce((a, d) => a + d.score * d.count, 0) / scored) * 10) / 10
+      : null;
+
+    return {
+      pending: head?.pending ?? 0,
+      resubmitted: head?.resubmitted ?? 0,
+      oldestPendingAt: head?.oldest_pending_at ?? null,
+      gradedToday: head?.graded_today ?? 0,
+      gradedWeek: head?.graded_week ?? 0,
+      coinsWeek: head?.coins_week ?? 0,
+      /** Shu hafta baholangan savollar bo'yicha (1–5) */
+      avgScore,
+      scoredItems: scored,
+      distribution,
+      tags: tags.map((t: any) => ({ tag: t.tag, count: t.n })),
     };
   }
 
@@ -365,6 +476,8 @@ export class SpeakingService {
         tags: i.tags ?? [],
         fixes: i.fixes ?? [],
         resubmitted: !!i.resubmitted,
+        part: i.part ?? null,
+        images: i.images ?? [],
       })),
     };
   }

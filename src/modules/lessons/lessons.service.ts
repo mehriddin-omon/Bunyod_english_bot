@@ -9,10 +9,13 @@ import { ReadingContent } from 'src/common/core/entitys/reading-content.entity';
 import { ListeningContent } from 'src/common/core/entitys/listening-content.entity';
 import { ListeningTranscript } from 'src/common/core/entitys/listening-transcript.entity';
 import { QuizContent } from 'src/common/core/entitys/quiz-content.entity';
+import { LessonVideo } from 'src/common/core/entitys/lesson-video.entity';
+import { mapLessonVideo } from 'src/common/utils/lesson-video';
 import { Exercise } from 'src/common/core/entitys/exercise.entity';
 import { Vocabulary } from 'src/common/core/entitys/vocabulary.entity';
 import { XpTransaction } from 'src/common/core/entitys/gamification.entity';
 import { LessonGatingService } from 'src/common/services/lesson-gating.service';
+import { grammarSectionScore } from 'src/common/utils/lesson-score';
 import { LessonProgressStatus, LessonStatus, Role, StudentAnswerBlockType, XpSource } from 'src/common/utils/enum';
 
 /** Dars-oldi ekranidagi bo'lim turlari (ilova tablari bilan bir xil) */
@@ -20,6 +23,14 @@ export type SectionType = 'grammar' | 'reading' | 'listening' | 'quiz' | 'vocabu
 
 /** Bir bo'limdagi statik mashqlar: nechtasi ishlangan va jami nechta */
 type SectionProgress = { done: number; total: number };
+
+/**
+ * GRAMMATIKA O'TISH CHEGARASI (2026-11-28): grammatika bo'limi umumiy foizi (statik mashqlarning
+ * eng yaxshi foizlari + teacher qolip mashqlari bloki o'rtachasi — `grammarSectionScore`, teacher
+ * paneldagi «Grammatika» kartasi bilan bir xil) shundan kam bo'lsa bo'lim TUGALLANMAGAN —
+ * o'quvchi qayta ishlab foizni oshiradi. Ilovadagi nusxa: `useLessonAutoComplete.ts` (GRAMMAR_PASS_PERCENT).
+ */
+export const GRAMMAR_PASS_PERCENT = 85;
 
 /**
  * Grammar bo'limining bajarilish ulushi (0–1).
@@ -52,6 +63,12 @@ function vocabularyRatio(
   return progress?.vocabularyScore != null ? 1 : 0;
 }
 
+/**
+ * O'quvchi `GET /lessons/:id/blocks` keshi — modul darajasida, teacher tahriri (teacher-lessons `BlocksService`)
+ * mashq saqlanganda shu darsni darhol o'chiradi (2026-11-28: «ko'zcha» va boshqa o'zgarishlar 20 s kutmasin).
+ */
+export const LESSON_BLOCKS_CACHE = new Map<string, { data: unknown; expires: number }>();
+
 @Injectable()
 export class LessonsService {
   constructor(
@@ -75,6 +92,9 @@ export class LessonsService {
 
     @InjectRepository(QuizContent)
     private readonly quizRepo: Repository<QuizContent>,
+
+    @InjectRepository(LessonVideo)
+    private readonly videoRepo: Repository<LessonVideo>,
 
     @InjectRepository(ListeningTranscript)
     private readonly listeningTranscriptRepo: Repository<ListeningTranscript>,
@@ -556,7 +576,7 @@ export class LessonsService {
    * bo'lgani uchun o'qituvchi tahririni alohida invalidatsiya qilish shart
    * emas (eng ko'pi bilan TTL_MS davomida eski kontent ko'rinishi mumkin).
    */
-  private readonly blocksCache = new Map<string, { data: unknown; expires: number }>();
+  private readonly blocksCache = LESSON_BLOCKS_CACHE;
   private readonly BLOCKS_CACHE_TTL_MS = 20_000;
 
   /** exercisesFor bilan bir xil shaklga o'giradi, lekin oldindan olingan ro'yxatdan (query'siz) */
@@ -594,6 +614,18 @@ export class LessonsService {
    * (N+1), bu esa 400-500 bir vaqtdagi foydalanuvchida connection pool'ni
    * tez tugatib, so'rovlarni navbatga tiqib qo'yar edi.
    */
+  /**
+   * Dars videolari (teacher → Video bloki). Bloklar ro'yxatidan ALOHIDA so'rov — eski ilova
+   * versiyalari `/blocks` dagi notanish turga duch kelmasin. `orderIndex` — boshqa bloklar bilan umumiy tartib.
+   * Faqat manbasi bor (fayl yoki YouTube) videolar qaytadi.
+   */
+  async getLessonVideos(lessonId: string) {
+    const videos = await this.videoRepo.find({ where: { lessonId }, order: { orderIndex: 'ASC', createdAt: 'ASC' } });
+    return videos
+      .filter((v) => (v.source === 'youtube' ? !!v.youtubeId : !!v.videoUrl))
+      .map((v) => ({ id: v.id, orderIndex: v.orderIndex, ...mapLessonVideo(v) }));
+  }
+
   async getLessonBlocks(lessonId: string) {
     const cached = this.blocksCache.get(lessonId);
     if (cached && cached.expires > Date.now()) return cached.data;
@@ -700,6 +732,7 @@ export class LessonsService {
       vocabProgress,
       guestOpen,
       lockedIds,
+      grammarStats,
     ] = await Promise.all([
       this.progressRepo.findOne({ where: { userId, lessonId } }),
       this.grammarRepo.count({ where: { lessonId } }),
@@ -711,9 +744,46 @@ export class LessonsService {
       this.vocabProgressByLesson(userId, [lessonId]),
       this.lessonGating.getGuestOpenLessonIds(userId),
       this.lessonGating.getLockedLessonIds(userId),
+      // Grammatika 85% sharti uchun: statik mashqlarning eng yaxshi foizlari va darsdagi qolip mashqlari soni
+      this.xpRepo.query(
+        `SELECT
+           (SELECT COALESCE(json_agg(json_build_object('exerciseKey', t.exercise_key, 'best', t.best)), '[]'::json)
+              FROM (SELECT exercise_key, MAX(percent)::float AS best
+                      FROM exercise_results
+                     WHERE user_id = $1 AND lesson_id = $2 AND split_part(exercise_key, ':', 2) = 'grammar'
+                     GROUP BY exercise_key) t) AS bests,
+           (SELECT COUNT(*)::int
+              FROM exercises e
+              JOIN grammar_contents g ON g.id = e.owner_block_id
+             WHERE e.owner_block_type = 'grammar' AND g.lesson_id = $2) AS tpl,
+           -- Test: savollar soni va o'quvchi javob bergani (har mashq alohida topshiriladi — 2026-12-01)
+           (SELECT COUNT(*)::int
+              FROM exercise_items ei
+              JOIN exercises e ON e.id = ei.exercise_id
+              JOIN quiz_contents qc ON qc.id = e.owner_block_id
+             WHERE e.owner_block_type = 'quiz' AND qc.lesson_id = $2
+               AND COALESCE((ei.meta->>'example')::boolean, false) = false) AS quiz_total,
+           (SELECT COUNT(*)::int
+              FROM student_answers sa
+             WHERE sa.user_id = $1 AND sa.lesson_id = $2 AND sa.block_type = 'quiz') AS quiz_answered`,
+        [userId, lessonId],
+      ) as Promise<
+        { bests: { exerciseKey: string; best: number }[] | null; tpl: number; quiz_total: number; quiz_answered: number }[]
+      >,
     ]);
 
     const grammarExercises = exerciseProgress.get(lessonId)?.get('grammar');
+    // Grammatika umumiy foizi (null — hali hech narsa ishlanmagan)
+    const gStats = grammarStats?.[0];
+    const grammarPct = grammarSectionScore({
+      exerciseBests: (gStats?.bests ?? []).map((b) => ({ exerciseKey: b.exerciseKey, best: Number(b.best) })),
+      grammarScore: progress?.grammarScore ?? null,
+    });
+    const grammarHasTemplates = Number(gStats?.tpl ?? 0) > 0;
+    // Test bo'limi mashqma-mashq topshiriladi: ball birinchi mashqdanoq yoziladi, shuning uchun
+    // «bajarildi» faqat hamma savolga javob berilganda (eski talab: ball bor bo'lsa)
+    const quizTotal = Number(gStats?.quiz_total ?? 0);
+    const quizAllAnswered = quizTotal === 0 || Number(gStats?.quiz_answered ?? 0) >= quizTotal;
     const vocabulary = vocabProgress.get(lessonId);
     const vocabularyCount = vocabulary?.total ?? 0;
 
@@ -742,13 +812,40 @@ export class LessonsService {
               ? vocabulary
               : undefined;
 
-        const progressPercent = isCompleted
+        let progressPercent = isCompleted
           ? 100
           : tracked
             ? Math.round((Math.min(tracked.done, tracked.total) / tracked.total) * 100)
             : s.score !== null
               ? 100
               : 0;
+
+        if (s.type === 'quiz' && !isCompleted && s.score !== null && !quizAllAnswered) {
+          return { ...s, progressPercent: 50, doneCount: null, totalCount: null, completed: false };
+        }
+
+        if (s.type === 'grammar' && !isCompleted && (grammarPct != null || grammarHasTemplates)) {
+          // 85% SHARTI: hamma statik mashq ishlangan, qolip mashqlari ham topshirilgan VA umumiy foiz ≥ 85
+          const staticOk = !tracked || tracked.done >= tracked.total;
+          const tplOk = !grammarHasTemplates || progress?.grammarScore != null;
+          const pct = grammarPct == null ? null : Math.round(grammarPct);
+          const passed = staticOk && tplOk && pct != null && pct >= GRAMMAR_PASS_PERCENT;
+          if (!passed) progressPercent = Math.min(progressPercent, 99);
+          else progressPercent = 100;
+          return {
+            ...s,
+            score: pct,
+            progressPercent,
+            doneCount: tracked ? tracked.done : null,
+            totalCount: tracked ? tracked.total : null,
+            completed: passed,
+            /** Hammasi ishlangan, lekin foiz yetmaydi — dars sahifasida izoh */
+            note:
+              !passed && staticOk && tplOk && pct != null
+                ? `Umumiy ${pct}% · o'tish uchun ${GRAMMAR_PASS_PERCENT}% kerak`
+                : undefined,
+          };
+        }
 
         return {
           ...s,

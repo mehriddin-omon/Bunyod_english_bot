@@ -260,7 +260,7 @@ export class VocabularyLearnService {
       p.seenAt = now;
       toSave.push(p);
     }
-    if (toSave.length) await this.progressRepo.save(toSave);
+    if (toSave.length) await this.saveProgress(toSave);
     return { updated: toSave.length };
   }
 
@@ -381,8 +381,8 @@ export class VocabularyLearnService {
         pairStats.set(a.pairId, v);
       }
       await Promise.all([
-        this.progressRepo.save([...map.values()]),
-        logs.length ? this.logRepo.save(logs) : null,
+        this.saveProgress([...map.values()]),
+        logs.length ? this.logRepo.insert(logs) : null,
         this.bumpPairStats(pairStats),
       ]);
       if (answers.length) await this.xpService.touchActivity(userId);
@@ -459,28 +459,36 @@ export class VocabularyLearnService {
 
   /** Yetib kelgan darslar: Tanishuv / Testlash / Mustahkam holati */
   async getLessonsProgress(userId: string) {
-    const pairs = await this.loadPairs(userId, {});
-    const byLesson = new Map<string, VocabularyRelation[]>();
-    for (const p of pairs) {
-      const id = p.vocabulary.lessonId;
-      if (!id) continue;
-      const list = byLesson.get(id) ?? [];
-      list.push(p);
-      byLesson.set(id, list);
-    }
-    const lessonIds = [...byLesson.keys()];
-    if (!lessonIds.length) return { lessons: [] };
-    const [lessons, progress, states, completed] = await Promise.all([
+    // Ilgari yetib kelgan darslarning HAMMA so'zi entity sifatida yuklanib (har biriga
+    // progress bilan) JS'da sanalardi. Endi sonlar bitta GROUP BY so'rovda olinadi.
+    const reached = await this.lessonGating.getReachedLessonIds(userId);
+    if (reached && !reached.size) return { lessons: [] };
+    const counts: { lesson_id: string; total: number; seen: number; mastered: number }[] =
+      await this.pairRepo.query(
+        `SELECT src.lesson_id,
+                count(*)::int AS total,
+                count(p.seen_at)::int AS seen,
+                count(*) FILTER (WHERE p.status = 'mastered')::int AS mastered
+           FROM vocabulary_relations r
+           JOIN vocabularys src ON src.id = r.vocabulary_id AND src.lang = 'en'
+           JOIN vocabularys trg ON trg.id = r.translation_id
+           LEFT JOIN user_vocabulary_progress p ON p.pair_id = r.id AND p.user_id = $1
+          WHERE src.lesson_id IS NOT NULL
+            AND ($2::uuid[] IS NULL OR src.lesson_id = ANY($2::uuid[]))
+            AND vocab_visible($1, src.lesson_id, src.set_no)
+          GROUP BY src.lesson_id`,
+        [userId, reached ? [...reached] : null],
+      );
+    if (!counts.length) return { lessons: [] };
+    const byLesson = new Map(counts.map((c) => [c.lesson_id, c]));
+    const [lessons, states, completed] = await Promise.all([
       this.lessonRepo.find({
-        where: { id: In(lessonIds) },
+        where: { id: In([...byLesson.keys()]) },
         relations: ['unit'],
       }),
-      this.progressMap(
-        userId,
-        pairs.map((p) => p.id),
-      ),
       this.lentaRepo
         .createQueryBuilder('s')
+        .select(['s.scope'])
         .where('s.user_id = :userId', { userId })
         .andWhere('s.completed_at IS NOT NULL')
         .andWhere("s.scope LIKE 'L:%'")
@@ -491,19 +499,16 @@ export class VocabularyLearnService {
     const rows = lessons
       .sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0))
       .map((l) => {
-        const list = byLesson.get(l.id) ?? [];
-        const chunks = chunkRanges(list.length);
+        const c = byLesson.get(l.id)!;
+        const chunks = chunkRanges(Number(c.total));
         return {
           ...this.lessonInfo(l),
           current: !completed.has(l.id),
-          total: list.length,
-          seen: list.filter((p) => progress.get(p.id)?.seenAt).length,
-          chunksDone: chunks.filter((c) => doneScopes.has(`L:${l.id}:${c.n}`))
-            .length,
+          total: Number(c.total),
+          seen: Number(c.seen),
+          chunksDone: chunks.filter((ch) => doneScopes.has(`L:${l.id}:${ch.n}`)).length,
           chunksTotal: chunks.length,
-          mastered: list.filter(
-            (p) => progress.get(p.id)?.status === VocabStatus.mastered,
-          ).length,
+          mastered: Number(c.mastered),
         };
       });
     return { lessons: rows.reverse() };
@@ -582,7 +587,7 @@ export class VocabularyLearnService {
     p.nextReviewAt = srsNextReview(p.srsStep, now);
     p.lastReviewedAt = now;
     if (p.status === VocabStatus.new) p.status = VocabStatus.learning;
-    await this.progressRepo.save(p);
+    await this.saveProgress([p]);
     await this.logRepo.save(
       this.logRepo.create({
         sessionId: null,
@@ -808,8 +813,8 @@ export class VocabularyLearnService {
     }
 
     await Promise.all([
-      this.progressRepo.save([...map.values()]),
-      logs.length ? this.logRepo.save(logs) : null,
+      this.saveProgress([...map.values()]),
+      logs.length ? this.logRepo.insert(logs) : null,
       this.bumpPairStats(pairStats),
     ]);
     if (answers.length) await this.xpService.touchActivity(userId);
@@ -1053,19 +1058,19 @@ export class VocabularyLearnService {
       pairs.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
       return this.toWords(userId, pairs);
     }
-    // O'sish nuqtalari
-    const pairs = await this.loadPairs(
-      userId,
-      scope.kind === 'lessonGrowth' ? { lessonId: scope.lessonId } : {},
+    // O'sish nuqtalari — avval shart (isGrowth bilan bir xil) bo'yicha FAQAT shu so'zlar id'si
+    // olinadi; ilgari yetib kelgan darslarning hamma so'zi yuklanib JS'da filtrlanardi.
+    const growthIds: { pair_id: string }[] = await this.progressRepo.query(
+      `SELECT pair_id FROM user_vocabulary_progress
+        WHERE user_id = $1 AND wrong_attempts >= $2 AND status <> $3 AND growth_cleared = false`,
+      [userId, LEARN_RULES.growthMinWrong, VocabStatus.mastered],
     );
-    const progress = await this.progressMap(
-      userId,
-      pairs.map((p) => p.id),
-    );
-    return this.toWords(
-      userId,
-      pairs.filter((p) => this.isGrowth(progress.get(p.id))),
-    );
+    if (!growthIds.length) return [];
+    const pairs = await this.loadPairs(userId, {
+      ...(scope.kind === 'lessonGrowth' ? { lessonId: scope.lessonId } : {}),
+      pairIds: growthIds.map((r) => r.pair_id),
+    });
+    return this.toWords(userId, pairs);
   }
 
   /**
@@ -1073,17 +1078,46 @@ export class VocabularyLearnService {
    * lenta va takror javoblari ham hisoblanadi, faqat coinli sinov emas.
    */
   private async bumpPairStats(stats: Map<string, { a: number; w: number }>) {
-    for (const [pairId, v] of stats) {
-      if (!v.a) continue;
-      await this.pairRepo.query(
-        `UPDATE vocabulary_relations
-            SET attempts = attempts + $2,
-                wrong_attempts = wrong_attempts + $3,
-                difficulty = (wrong_attempts + $3)::float / GREATEST(attempts + $2, 1)
-          WHERE id = $1`,
-        [pairId, v.a, v.w],
-      );
-    }
+    // BITTA so'rov (ilgari har so'z uchun alohida UPDATE ketma-ket edi — bir darsni birga
+    // ishlayotgan o'quvchilar bir xil qatorlarni navbat bilan kutib qolardi).
+    // id bo'yicha tartib — ikki parallel so'rov qatorlarni bir xil tartibda qulflaydi (deadlock yo'q).
+    const rows = [...stats].filter(([, v]) => v.a > 0).sort(([x], [y]) => (x < y ? -1 : 1));
+    if (!rows.length) return;
+    await this.pairRepo.query(
+      `UPDATE vocabulary_relations r
+          SET attempts = r.attempts + v.a,
+              wrong_attempts = r.wrong_attempts + v.w,
+              difficulty = (r.wrong_attempts + v.w)::float / GREATEST(r.attempts + v.a, 1)
+         FROM (SELECT unnest($1::uuid[]) AS id, unnest($2::int[]) AS a, unnest($3::int[]) AS w) v
+        WHERE r.id = v.id`,
+      [rows.map(([id]) => id), rows.map(([, v]) => v.a), rows.map(([, v]) => v.w)],
+    );
+  }
+
+  /**
+   * So'z progressini BITTA `INSERT … ON CONFLICT (user_id, pair_id) DO UPDATE` bilan yozadi.
+   * `repo.save([...])` har yozuv uchun alohida SELECT + INSERT/UPDATE qilardi, bir vaqtdagi
+   * ikki so'rovda yangi yozuv takror kiritilib unique xatosi ham berishi mumkin edi.
+   */
+  private async saveProgress(list: UserVocabularyProgress[]) {
+    if (!list.length) return;
+    // bir so'rovda bitta juftlik bir marta (ON CONFLICT bir qatorni ikki marta yangilay olmaydi)
+    const uniq = [...new Map(list.map((p) => [p.pairId, p])).values()];
+    await this.progressRepo.upsert(
+      uniq.map((p) => ({
+        userId: p.userId,
+        pairId: p.pairId,
+        status: p.status,
+        attempts: p.attempts,
+        wrongAttempts: p.wrongAttempts,
+        nextReviewAt: p.nextReviewAt,
+        srsStep: p.srsStep,
+        seenAt: p.seenAt,
+        lastReviewedAt: p.lastReviewedAt,
+        growthCleared: p.growthCleared,
+      })),
+      { conflictPaths: ['userId', 'pairId'], skipUpdateIfNoValuesChanged: false },
+    );
   }
 
   private isGrowth(p: UserVocabularyProgress | undefined): boolean {
@@ -1229,7 +1263,7 @@ export class VocabularyLearnService {
     if (!list.length) return [];
     const ids = list.map((p) => p.id);
     const keys = [...new Set(list.map((p) => commentKey(p.vocabulary.word)))];
-    const [examples, progress, saved, comments, globalStats] =
+    const [examples, progress, saved, comments] =
       await Promise.all([
         this.exampleRepo.find({
           where: { pairId: In(ids) },
@@ -1248,39 +1282,14 @@ export class VocabularyLearnService {
           .andWhere('c.status = :st', { st: 'active' })
           .groupBy('c.word_key')
           .getRawMany<{ key: string; cnt: number }>(),
-        this.progressRepo
-          .createQueryBuilder('p')
-          .innerJoin('p.user', 'u')
-          .select('p.pair_id', 'pairId')
-          .addSelect('SUM(p.attempts)', 'attempts')
-          .addSelect('SUM(p.wrong_attempts)', 'wrongAttempts')
-          .where('p.pair_id IN (:...ids)', { ids })
-          .andWhere('u.role = :role', { role: 'student' })
-          .groupBy('p.pair_id')
-          .getRawMany<{
-            pairId: string;
-            attempts: string;
-            wrongAttempts: string;
-          }>(),
       ]);
     const exMap = new Map<string, VocabularyExample>();
     for (const e of examples) if (!exMap.has(e.pairId)) exMap.set(e.pairId, e);
     const savedSet = new Set(saved.map((s) => s.pairId));
     const commentMap = new Map(comments.map((c) => [c.key, Number(c.cnt)]));
-    const globalStatsMap = new Map(
-      globalStats.map((stats) => [
-        stats.pairId,
-        {
-          attempts: Number(stats.attempts),
-          wrongAttempts: Number(stats.wrongAttempts),
-        },
-      ]),
-    );
-
     return list.map((p) => {
       const pr = progress.get(p.id);
       const ex = exMap.get(p.id);
-      const aggregate = globalStatsMap.get(p.id);
       return {
         pairId: p.id,
         word: p.vocabulary.word,
@@ -1308,8 +1317,11 @@ export class VocabularyLearnService {
         nextReviewAt: pr?.nextReviewAt
           ? new Date(pr.nextReviewAt).toISOString()
           : null,
-        globalAttempts: aggregate?.attempts ?? 0,
-        globalWrongAttempts: aggregate?.wrongAttempts ?? 0,
+        // Barcha o'quvchilar bo'yicha urinishlar — `vocabulary_relations` da tayyor turadi
+        // (bumpPairStats har javobda yangilaydi). Ilgari har so'rovda user_vocabulary_progress
+        // BUTUNLAY o'qib SUM qilinardi (pair_id indeksi yo'q) — 2026-11-25 yuklamasining asosiy sababi.
+        globalAttempts: Number(p.attempts ?? 0),
+        globalWrongAttempts: Number(p.wrongAttempts ?? 0),
       };
     });
   }

@@ -9,7 +9,8 @@ import { Assignment, AssignmentSubmission } from 'src/common/core/entitys/assign
 import { UserGamification, UserSkill } from 'src/common/core/entitys/gamification.entity';
 import { ActivityLog, DailyTracking } from 'src/common/core/entitys/daily-tracking.entity';
 import { LessonProgressStatus, Role, SubmissionStatus } from 'src/common/utils/enum';
-import { computeLessonScore, grammarSectionScore, staticSectionScore, vocabularyPercent, ExerciseBest } from 'src/common/utils/lesson-score';
+import { computeLessonScore } from 'src/common/utils/lesson-score';
+import { buildSkills, SKILL_EXERCISE_SQL, SKILL_VOCAB_SQL, SKILL_WRITING_SQL } from 'src/common/utils/student-skills';
 import { LessonScoreService } from 'src/common/services/lesson-score.service';
 import { isUserOnline, latestOf } from 'src/common/services/last-seen';
 
@@ -438,15 +439,8 @@ export class MonitoringService {
         [studentId],
       ),
 
-      // 3. Writing ko'nikmasi — writing turidagi baholangan topshiriqlar o'rtachasi
-      this.ds.query(
-        `SELECT avg(s.score::float / NULLIF(a.max_score, 0) * 100) AS pct,
-                count(*)::int AS graded
-           FROM assignment_submissions s
-           JOIN assignments a ON a.id = s.assignment_id
-          WHERE s.student_id = $1 AND a.type = 'writing' AND s.score IS NOT NULL`,
-        [studentId],
-      ),
+      // 3. Writing ko'nikmasi — writing turidagi baholangan topshiriqlar o'rtachasi (utils/student-skills.ts)
+      this.ds.query(SKILL_WRITING_SQL, [studentId]),
 
       // 4. Topshiriqlar KPI si — jami guruhga berilganidan, bajarilgani submissionlardan
       this.ds.query(
@@ -511,7 +505,7 @@ export class MonitoringService {
                 u.number AS unit_number, u.title AS unit_title,
                 lp.id AS progress_id, lp.status, lp.score, lp.time_spent_sec::int AS time_spent_sec,
                 lp.attempts::int AS attempts, lp.completed_at,
-                lp.grammar_score, lp.reading_score, lp.listening_score, lp.quiz_score, lp.speaking_score
+                lp.grammar_score, lp.reading_score, lp.listening_score, lp.quiz_score, lp.speaking_score, lp.writing_score
            FROM lesson_progress lp
            JOIN lessons l ON l.id = lp.lesson_id
            LEFT JOIN units u ON u.id = l.unit_id
@@ -552,112 +546,25 @@ export class MonitoringService {
           )
         : Promise.resolve([undefined]),
 
-      // 12. Grammatika: statik mashqlarning eng yaxshi foizi (dars × mashq) + bazadagi grammatika bloki
-      this.ds.query(
-        `SELECT lesson_id::text, exercise_key, MAX(percent)::float AS best, NULL::int AS block_score,
-                NULL::int AS listening_block, NULL::int AS reading_block
-           FROM exercise_results
-          WHERE user_id = $1
-          GROUP BY lesson_id, exercise_key
-         UNION ALL
-         SELECT lesson_id::text, NULL, NULL, grammar_score, listening_score, reading_score
-           FROM lesson_progress
-          WHERE user_id = $1
-            AND (grammar_score IS NOT NULL OR listening_score IS NOT NULL OR reading_score IS NOT NULL)`,
-        [studentId],
-      ),
+      // 12. Grammatika / Reading / Listening natijalari (utils/student-skills.ts)
+      this.ds.query(SKILL_EXERCISE_SQL, [studentId]),
 
-      // 13. Lug'at: lug'ati ishlangan har dars — jami so'z va mustahkam so'z
-      this.ds.query(
-        `WITH words AS (
-           SELECT src.lesson_id, r.id AS pair_id
-             FROM vocabulary_relations r
-             JOIN vocabularys src ON src.id = r.vocabulary_id AND src.lang = 'en'
-            WHERE src.lesson_id IS NOT NULL AND vocab_visible($1, src.lesson_id, src.set_no)
-         ), touched AS (
-           SELECT lesson_id FROM vocabulary_stage_progress WHERE user_id = $1
-           UNION
-           SELECT lesson_id FROM vocabulary_coin_tests WHERE user_id = $1
-           UNION
-           SELECT w.lesson_id
-             FROM user_vocabulary_progress uvp
-             JOIN words w ON w.pair_id = uvp.pair_id
-            WHERE uvp.user_id = $1 AND (uvp.attempts > 0 OR uvp.status <> 'new')
-         )
-         SELECT w.lesson_id,
-                count(*)::int AS total,
-                count(uvp.id) FILTER (WHERE uvp.status = 'mastered')::int AS mastered
-           FROM words w
-           JOIN touched t ON t.lesson_id = w.lesson_id
-      LEFT JOIN user_vocabulary_progress uvp ON uvp.pair_id = w.pair_id AND uvp.user_id = $1
-          GROUP BY w.lesson_id`,
-        [studentId],
-      ),
+      // 13. Lug'at: lug'ati ishlangan har dars — jami va mustahkam so'z (utils/student-skills.ts)
+      this.ds.query(SKILL_VOCAB_SQL, [studentId]),
     ]);
 
     // ── Ko'nikmalar ───────────────────────────────────────────────────────────
-    // Har bo'lim — barcha darslar bo'yicha o'rtacha bajarish foizi (shu bo'lim ishlangan darslar).
-    // Dars ichidagi bo'lim foizi bilan bir xil formula (StudentLessonSheet kartalari, utils/lesson-score.ts).
-    const grammarByLesson = new Map<
-      string,
-      { bests: ExerciseBest[]; block: number | null; listeningBlock: number | null; readingBlock: number | null }
-    >();
-    for (const r of grammarBestRows as any[]) {
-      const g = grammarByLesson.get(r.lesson_id) ?? { bests: [], block: null, listeningBlock: null, readingBlock: null };
-      if (r.exercise_key) g.bests.push({ exerciseKey: r.exercise_key, best: Number(r.best) });
-      else {
-        g.block = r.block_score == null ? null : Number(r.block_score);
-        g.listeningBlock = r.listening_block == null ? null : Number(r.listening_block);
-        g.readingBlock = r.reading_block == null ? null : Number(r.reading_block);
-      }
-      grammarByLesson.set(r.lesson_id, g);
-    }
-    const grammarPcts = [...grammarByLesson.values()]
-      .map((g) => grammarSectionScore({ exerciseBests: g.bests, grammarScore: g.block }))
-      .filter((v): v is number => v != null);
-
-    // Listening: ilova ichidagi mashq natijasi (`lessonN:listening:*`), bo'lmasa eski lesson_progress balli —
-    // dars ichidagi karta (sectionScores) bilan bir xil
-    const listeningPcts = [...grammarByLesson.values()]
-      .map((g) => staticSectionScore({ exerciseBests: g.bests }, 'listening') ?? g.listeningBlock)
-      .filter((v): v is number => v != null);
-    // Reading — xuddi shunday: ilova ichidagi (`lessonN:reading:*`), bo'lmasa eski lesson_progress balli
-    const readingPcts = [...grammarByLesson.values()]
-      .map((g) => staticSectionScore({ exerciseBests: g.bests }, 'reading') ?? g.readingBlock)
-      .filter((v): v is number => v != null);
-
-    // `vocabLessonRows` — faqat lug'ati ishlangan darslar
-    const vocabPcts = (vocabLessonRows as any[])
-      .map((r) => vocabularyPercent(r.mastered, r.total, true))
-      .filter((v): v is number => v != null);
-    const vocabPctByLesson = new Map<string, number | null>(
-      (vocabLessonRows as any[]).map((r) => [r.lesson_id, vocabularyPercent(r.mastered, r.total, true)]),
-    );
-    const vocabWords = (vocabLessonRows as any[]).reduce((n, r) => n + r.total, 0);
-    const vocabMastered = (vocabLessonRows as any[]).reduce((n, r) => n + r.mastered, 0);
-
-    const avg = (xs: number[]) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
-    const lessonsNote = (n: number) => (n ? `${n} ta dars` : null);
-
-    const skills = [
-      { key: 'grammar', label: 'Grammar', pct: avg(grammarPcts), note: lessonsNote(grammarPcts.length) },
-      { key: 'reading', label: 'Reading', pct: avg(readingPcts), note: lessonsNote(readingPcts.length) },
-      { key: 'listening', label: 'Listening', pct: avg(listeningPcts), note: lessonsNote(listeningPcts.length) },
-      { key: 'speaking', label: 'Speaking', pct: this.roundOrNull(progressAgg?.speaking), note: lessonsNote(progressAgg?.speaking_n ?? 0) },
-      {
-        key: 'writing',
-        label: 'Writing',
-        pct: writingAgg?.graded ? this.roundOrNull(writingAgg.pct) : null,
-        note: writingAgg?.graded ? `${writingAgg.graded} ta ish` : 'baholangan ish yo\'q',
-      },
-      {
-        key: 'vocabulary',
-        label: "Lug'at",
-        // Mustahkam so'zlar ulushi (har dars bo'yicha, keyin o'rtacha) — «mustahkam» coinli sinovda beriladi
-        pct: avg(vocabPcts),
-        note: vocabWords ? `${vocabMastered}/${vocabWords} so'z mustahkam` : null,
-      },
-    ];
+    // YAGONA hisob — utils/student-skills.ts (ilovadagi GET /stats/my ham shu funksiyadan)
+    const {
+      skills,
+      byLesson: grammarByLesson,
+      vocabPctByLesson,
+    } = buildSkills({
+      exerciseRows: grammarBestRows as any[],
+      vocabRows: vocabLessonRows as any[],
+      writing: writingAgg,
+      speaking: progressAgg,
+    });
 
     // ── Mavzular: ball formula bo'yicha (utils/lesson-score.ts) ───────────────
     // Bazadagi ball eskirgan bo'lsa (masalan ilova yuborgan eski qiymat) — shu yerda tuzatiladi
@@ -670,6 +577,7 @@ export class MonitoringService {
         listeningScore: r.listening_score,
         quizScore: r.quiz_score,
         speakingScore: r.speaking_score,
+        writingScore: r.writing_score,
         vocabularyPercent: vocabPctByLesson.get(r.lesson_id) ?? null,
       }),
     }));

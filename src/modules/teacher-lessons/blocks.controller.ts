@@ -1,9 +1,9 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards, HttpCode, HttpStatus, Req } from '@nestjs/common';
 import { GuardService } from 'src/common/guard/jwt/jwt-auth.guard';
 import { RolesGuard } from 'src/common/guard/roles.guard';
 import { Roles } from 'src/common/decorators/roles.decorator';
-import { Role, QuestionType } from 'src/common/utils/enum';
-import { BlocksService, SaveExerciseFullDto } from './blocks.service';
+import { Role } from 'src/common/utils/enum';
+import { BlocksService, SaveExerciseFullDto, SaveSpeakingTaskDto, SaveVideoDto, SaveWritingTaskDto } from './blocks.service';
 
 @Controller('teacher/lessons/:lessonId')
 @UseGuards(GuardService, RolesGuard)
@@ -22,7 +22,7 @@ export class BlocksController {
   @HttpCode(HttpStatus.CREATED)
   addBlock(
     @Param('lessonId') lessonId: string,
-    @Body() dto: { type: string; grammarPage?: string; title?: string; textContent?: string; fileId?: string },
+    @Body() dto: { type: string; grammarPage?: string; title?: string; textContent?: string; fileId?: string; kind?: string },
   ) {
     return this.svc.addBlock(lessonId, dto);
   }
@@ -60,39 +60,10 @@ export class BlocksController {
     return this.svc.saveReading(lessonId, blockId, dto);
   }
 
-  @Post('blocks/:blockId/reading/questions')
-  @HttpCode(HttpStatus.CREATED)
-  addReadingQuestion(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Body() dto: { questionText: string; questionType: QuestionType; correctExplanation?: string },
-  ) {
-    return this.svc.addReadingQuestion(lessonId, blockId, dto);
-  }
-
-  @Put('blocks/:blockId/reading/questions/:qId')
-  updateReadingQuestion(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Param('qId') qId: string,
-    @Body() dto: any,
-  ) {
-    return this.svc.updateReadingQuestion(lessonId, blockId, qId, dto);
-  }
-
-  @Delete('blocks/:blockId/reading/questions/:qId')
-  deleteReadingQuestion(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Param('qId') qId: string,
-  ) {
-    return this.svc.deleteReadingQuestion(lessonId, blockId, qId);
-  }
-
-  @Post('blocks/:blockId/reading/questions/:qId/options')
-  @HttpCode(HttpStatus.CREATED)
-  addReadingOption(@Param('qId') qId: string, @Body() dto: { optionText: string; isCorrect: boolean }) {
-    return this.svc.addReadingOption(qId, dto);
+  /** «Audioni yaratish»: darsdagi barcha reading matnlari «Reading ovozi»da (gapma-gap, 4 ta parallel) */
+  @Post('reading-audio')
+  generateReadingAudio(@Param('lessonId') lessonId: string, @Req() req: any) {
+    return this.svc.generateReadingAudio(lessonId, req.user?.sub ?? null);
   }
 
   // ─── Listening ────────────────────────────────────────────────
@@ -107,39 +78,46 @@ export class BlocksController {
     return this.svc.saveListening(lessonId, blockId, dto);
   }
 
-  @Post('blocks/:blockId/listening/questions')
-  @HttpCode(HttpStatus.CREATED)
-  addListeningQuestion(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Body() dto: any,
-  ) {
-    return this.svc.addListeningQuestion(lessonId, blockId, dto);
+  // ─── Speaking topshirig'i ───────────────────────────────────
+
+  @Get('blocks/:blockId/speaking')
+  getSpeakingTask(@Param('lessonId') lessonId: string, @Param('blockId') blockId: string) {
+    return this.svc.getSpeakingTask(lessonId, blockId);
   }
 
-  @Put('blocks/:blockId/listening/questions/:qId')
-  updateListeningQuestion(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Param('qId') qId: string,
-    @Body() dto: any,
-  ) {
-    return this.svc.updateListeningQuestion(lessonId, blockId, qId, dto);
+  @Put('blocks/:blockId/speaking')
+  saveSpeakingTask(@Param('lessonId') lessonId: string, @Param('blockId') blockId: string, @Body() dto: SaveSpeakingTaskDto) {
+    return this.svc.saveSpeakingTask(lessonId, blockId, dto);
   }
 
-  @Delete('blocks/:blockId/listening/questions/:qId')
-  deleteListeningQuestion(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Param('qId') qId: string,
-  ) {
-    return this.svc.deleteListeningQuestion(lessonId, blockId, qId);
+  // ─── Writing topshirig'i ────────────────────────────────────
+
+  @Get('blocks/:blockId/writing')
+  getWritingTask(@Param('lessonId') lessonId: string, @Param('blockId') blockId: string) {
+    return this.svc.getWritingTask(lessonId, blockId);
   }
 
-  @Post('blocks/:blockId/listening/questions/:qId/options')
-  @HttpCode(HttpStatus.CREATED)
-  addListeningOption(@Param('qId') qId: string, @Body() dto: { optionText: string; isCorrect: boolean; imageUrl?: string; matchKey?: string }) {
-    return this.svc.addListeningOption(qId, dto);
+  @Put('blocks/:blockId/writing')
+  saveWritingTask(@Param('lessonId') lessonId: string, @Param('blockId') blockId: string, @Body() dto: SaveWritingTaskDto) {
+    return this.svc.saveWritingTask(lessonId, blockId, dto);
+  }
+
+  // ─── Video ──────────────────────────────────────────────────
+
+  /** Video muharriri: Grammatika mashqlari ro'yxati (tushuntirish videosini bog'lash uchun) */
+  @Get('video-targets')
+  getVideoTargets(@Param('lessonId') lessonId: string) {
+    return this.svc.getVideoTargets(lessonId);
+  }
+
+  @Get('blocks/:blockId/video')
+  getVideo(@Param('lessonId') lessonId: string, @Param('blockId') blockId: string) {
+    return this.svc.getVideo(lessonId, blockId);
+  }
+
+  @Put('blocks/:blockId/video')
+  saveVideo(@Param('lessonId') lessonId: string, @Param('blockId') blockId: string, @Body() dto: SaveVideoDto) {
+    return this.svc.saveVideo(lessonId, blockId, dto);
   }
 
   // ─── Quiz ─────────────────────────────────────────────────────
@@ -202,6 +180,18 @@ export class BlocksController {
     return this.svc.saveExerciseFull(lessonId, blockId, exerciseId, dto);
   }
 
+  /** «Qayta ovozlashtirish»: shu Reading mashqi matni joriy «Reading ovozi»da qayta yaratiladi */
+  @Post('blocks/:blockId/exercises/:exerciseId/voice')
+  revoiceExercise(
+    @Param('lessonId') lessonId: string,
+    @Param('blockId') blockId: string,
+    @Param('exerciseId') exerciseId: string,
+    @Req() req: any,
+    @Body('enable') enable?: boolean,
+  ) {
+    return this.svc.revoiceExercise(lessonId, blockId, exerciseId, req.user?.sub ?? null, enable === true);
+  }
+
   @Delete('blocks/:blockId/exercises/:exerciseId')
   deleteExerciseGeneric(
     @Param('lessonId') lessonId: string,
@@ -252,87 +242,4 @@ export class BlocksController {
   ) {
     return this.svc.deleteItem(lessonId, blockId, exerciseId, itemId);
   }
-
-  // ─── Eski quiz-only exercise yo'llari (backward compat, xuddi shu servisga) ─
-
-  @Post('blocks/:blockId/quiz/exercises')
-  @HttpCode(HttpStatus.CREATED)
-  addExercise(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Body() dto: { title?: string; instructions?: string; exerciseType: string },
-  ) {
-    return this.svc.addExercise(lessonId, blockId, dto);
-  }
-
-  @Put('blocks/:blockId/quiz/exercises/reorder')
-  reorderExercises(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Body('exerciseIds') exerciseIds: string[],
-  ) {
-    return this.svc.reorderExercises(lessonId, blockId, exerciseIds);
-  }
-
-  @Put('blocks/:blockId/quiz/exercises/:exerciseId')
-  updateExercise(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Param('exerciseId') exerciseId: string,
-    @Body() dto: { title?: string; instructions?: string; exerciseType?: string },
-  ) {
-    return this.svc.updateExercise(lessonId, blockId, exerciseId, dto);
-  }
-
-  @Delete('blocks/:blockId/quiz/exercises/:exerciseId')
-  deleteExercise(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Param('exerciseId') exerciseId: string,
-  ) {
-    return this.svc.deleteExercise(lessonId, blockId, exerciseId);
-  }
-
-  @Post('blocks/:blockId/quiz/exercises/:exerciseId/items')
-  @HttpCode(HttpStatus.CREATED)
-  addItem(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Param('exerciseId') exerciseId: string,
-    @Body() dto: { itemText: string; correctAnswer: string; options?: string[] },
-  ) {
-    return this.svc.addItem(lessonId, blockId, exerciseId, dto);
-  }
-
-  @Put('blocks/:blockId/quiz/exercises/:exerciseId/items/reorder')
-  reorderItems(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Param('exerciseId') exerciseId: string,
-    @Body('itemIds') itemIds: string[],
-  ) {
-    return this.svc.reorderItems(lessonId, blockId, exerciseId, itemIds);
-  }
-
-  @Put('blocks/:blockId/quiz/exercises/:exerciseId/items/:itemId')
-  updateItem(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Param('exerciseId') exerciseId: string,
-    @Param('itemId') itemId: string,
-    @Body() dto: { itemText?: string; correctAnswer?: string; options?: string[] | null },
-  ) {
-    return this.svc.updateItem(lessonId, blockId, exerciseId, itemId, dto);
-  }
-
-  @Delete('blocks/:blockId/quiz/exercises/:exerciseId/items/:itemId')
-  deleteItem(
-    @Param('lessonId') lessonId: string,
-    @Param('blockId') blockId: string,
-    @Param('exerciseId') exerciseId: string,
-    @Param('itemId') itemId: string,
-  ) {
-    return this.svc.deleteItem(lessonId, blockId, exerciseId, itemId);
-  }
-
 }

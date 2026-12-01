@@ -9,6 +9,10 @@ import { LessonProgress } from 'src/common/core/entitys/lesson-progress.entity';
 import { Unit } from 'src/common/core/entitys/unit.entity';
 import { User } from 'src/common/core/entitys/user.entity';
 import { LessonProgressStatus, LessonStatus, Role, SessionStatus } from 'src/common/utils/enum';
+import { requestMemo } from './request-memo';
+
+/** Nashr qilingan darslar tartibi — jarayon xotirasida shuncha ms saqlanadi (teacher o'zgartirsa ko'pi bilan shuncha kechikadi) */
+const LESSON_ORDER_TTL_MS = 5000;
 
 /**
  * MEHMON CHEGARASI: login/parolsiz («Boshlash» bilan ochilgan) akkauntga kursning
@@ -108,6 +112,10 @@ export class LessonGatingService {
    */
   async getLockedLessonIds(userId?: string | null): Promise<Set<string> | null> {
     if (!userId) return null;
+    return requestMemo(`gating:locked:${userId}`, () => this.computeLockedLessonIds(userId));
+  }
+
+  private async computeLockedLessonIds(userId: string): Promise<Set<string> | null> {
     const user = await this.userRepo.findOne({ where: { id: userId }, select: { id: true, role: true } });
     if (!user || user.role !== Role.student) return null;
 
@@ -135,6 +143,10 @@ export class LessonGatingService {
    */
   async getReachedLessonIds(userId?: string | null): Promise<Set<string> | null> {
     if (!userId) return null;
+    return requestMemo(`gating:reached:${userId}`, () => this.computeReachedLessonIds(userId));
+  }
+
+  private async computeReachedLessonIds(userId: string): Promise<Set<string> | null> {
     const user = await this.userRepo.findOne({ where: { id: userId }, select: { id: true, role: true, isGuest: true } });
     if (!user || user.role !== Role.student) return null;
 
@@ -170,6 +182,10 @@ export class LessonGatingService {
   }
 
   async getCompletedLessonIds(userId: string): Promise<Set<string>> {
+    return requestMemo(`gating:completed:${userId}`, () => this.loadCompletedLessonIds(userId));
+  }
+
+  private async loadCompletedLessonIds(userId: string): Promise<Set<string>> {
     const rows = await this.progressRepo.find({
       where: { userId, status: LessonProgressStatus.completed },
       select: { id: true, lessonId: true },
@@ -233,9 +249,27 @@ export class LessonGatingService {
    * Barcha nashr etilgan darslarni global tartibda qaytaradi: bo'lim.number ASC,
    * har bir bo'lim ichida dars.orderIndex ASC. Massivdagi indeks = "ceiling index".
    */
+  private lessonOrderCache: { at: number; p: Promise<Lesson[]> } | null = null;
+
+  /**
+   * Nashr qilingan darslar global tartibda. Har so'rovda 2 ta jadval o'qilardi —
+   * endi jarayon xotirasida LESSON_ORDER_TTL_MS saqlanadi (natija nusxa qilib beriladi).
+   */
   async getPublishedLessonOrder(): Promise<Lesson[]> {
+    const now = Date.now();
+    if (!this.lessonOrderCache || now - this.lessonOrderCache.at > LESSON_ORDER_TTL_MS) {
+      const p = this.loadPublishedLessonOrder();
+      this.lessonOrderCache = { at: now, p };
+      p.catch(() => (this.lessonOrderCache = null));
+    }
+    return [...(await this.lessonOrderCache.p)];
+  }
+
+  private async loadPublishedLessonOrder(): Promise<Lesson[]> {
     const [units, lessons] = await Promise.all([
-      this.unitRepo.find({ where: { status: LessonStatus.published as any }, order: { number: 'ASC' } }),
+      // Bo'lim holati (units.status) hisobga OLINMAYDI: teacher panelda u o'zgartirilmaydi (yangi bo'lim draft bo'lib qoladi),
+      // ilova ro'yxati (GET /sections) ham hamma bo'limni ko'rsatadi — ochiqlik faqat dars holatidan (2026-11-30).
+      this.unitRepo.find({ order: { number: 'ASC' } }),
       this.lessonRepo.find({ where: { status: LessonStatus.published }, order: { orderIndex: 'ASC' } }),
     ]);
 
@@ -261,6 +295,10 @@ export class LessonGatingService {
    * Guruhdan chiqarilgan bo'lsa eski sozlama hisobga olinmaydi.
    */
   async isIndependent(userId: string): Promise<boolean> {
+    return requestMemo(`gating:independent:${userId}`, () => this.loadIsIndependent(userId));
+  }
+
+  private async loadIsIndependent(userId: string): Promise<boolean> {
     // Talaba bir nechta guruhda bo'lishi mumkin — `findStudentGroup` ixtiyoriy BITTASINI qaytaradi,
     // teacher esa rejimni boshqa guruh sahifasida qo'ygan bo'lishi mumkin. Shuning uchun HAR QANDAY
     // joriy guruhidagi «Mustaqil» sozlama hisobga olinadi (guruhdan chiqarilgani — yo'q).

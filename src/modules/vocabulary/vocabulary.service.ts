@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, IsNull } from 'typeorm';
 import { Vocabulary } from 'src/common/core/entitys/vocabulary.entity';
@@ -9,12 +9,13 @@ import { Lesson } from 'src/common/core/entitys/lesson.entity';
 import { VocabularyPracticeLog, PracticeMode } from 'src/common/core/entitys/vocabulary-practice-log.entity';
 import { VocabularySession } from 'src/common/core/entitys/vocabulary-session.entity';
 import { VocabularyStageProgress } from 'src/common/core/entitys/vocabulary-stage-progress.entity';
-import { TtsService } from './tts.service';
+import { TtsService } from '../tts/tts.service';
 import { VocabStatus } from 'src/common/core/entitys/user-vocabulary-progress.entity';
 import { SessionFilter, SessionMode } from './dto';
 import { XpService } from '../gamification/xp.service';
 import { LessonScoreService } from 'src/common/services/lesson-score.service';
 import { LessonGatingService } from 'src/common/services/lesson-gating.service';
+import { LEARN_RULES } from './vocabulary-learn.service';
 
 // ── SRS constants ─────────────────────────────────────────────────────────────
 const OVERDUE_MS              = 14 * 86_400_000;
@@ -136,6 +137,8 @@ export function splitMeanings(text: string, max = 8): string[] {
 
 @Injectable()
 export class VocabularyService {
+  private readonly logger = new Logger(VocabularyService.name);
+
   constructor(
     @InjectRepository(Vocabulary)
     private readonly wordRepo: Repository<Vocabulary>,
@@ -214,12 +217,9 @@ export class VocabularyService {
     });
     const saved = await this.wordRepo.save(word);
 
-    // Fire-and-forget: TTS response should not block the HTTP response
-    if (data.lang === 'en') {
-      this.ttsService.generate(saved.word).then((voiceFileId) => {
-        if (voiceFileId) this.wordRepo.update(saved.id, { voiceFileId });
-      });
-    }
+    // Talaffuz — darhol, «Lug'at ovozi» bilan (teacher «AI» sahifasi). Javobni kutdirmaydi;
+    // xato bo'lsa so'z baribir saqlangan, talaffuz bo'sh qoladi («Talaffuzni yaratish» to'ldiradi).
+    if (data.lang === 'en') this.voiceWordInBackground(saved.id, saved.word);
 
     return saved;
   }
@@ -261,17 +261,15 @@ export class VocabularyService {
     const wordChanged = data.word !== undefined && data.word.trim() !== word.word;
 
     if (data.word     !== undefined) word.word     = data.word.trim();
+    // Matn o'zgardi — eski talaffuz endi boshqa so'zniki, yangisi yaratilguncha bo'sh turadi
+    if (wordChanged) word.voiceFileId = null;
     if (data.ipa      !== undefined) word.ipa      = data.ipa.trim() || null;
     if (data.pos      !== undefined) word.pos      = (data.pos as any) || null;
     if (data.imageUrl !== undefined) word.imageUrl = data.imageUrl.trim() || null;
     const saved = await this.wordRepo.save(word);
 
     const needsTts = word.lang === 'en' && (wordChanged || !saved.voiceFileId);
-    if (needsTts) {
-      this.ttsService.generate(saved.word).then((voiceFileId) => {
-        if (voiceFileId) this.wordRepo.update(saved.id, { voiceFileId });
-      });
-    }
+    if (needsTts) this.voiceWordInBackground(saved.id, saved.word);
 
     return saved;
   }
@@ -394,7 +392,7 @@ export class VocabularyService {
     void (async () => {
       for (const w of result.enWords) {
         try {
-          const voiceFileId = await this.ttsService.generate(w.word);
+          const voiceFileId = await this.ttsService.generate(w.word, 'vocabulary');
           if (voiceFileId) await this.wordRepo.update(w.id, { voiceFileId });
         } catch {
           /* talaffuz keyin `admin/regenerate-tts` bilan to'ldiriladi */
@@ -427,6 +425,7 @@ export class VocabularyService {
       .leftJoinAndSelect('r.translation', 'trg')
       .where('r.vocabulary_id IN (:...ids)', { ids: wordIds })
       .getMany();
+    if (!pairs.length) return [];
 
     // «Urinish» / «Qiyinlik» — barcha javoblar daftaridan (vocabulary_practice_logs):
     // eski sessiyalar, Testlash lentasi, Lug'at tabidagi takror va coinli sinov.
@@ -439,6 +438,16 @@ export class VocabularyService {
       .groupBy('l.pair_id')
       .getRawMany<{ pairId: string; attempts: number; wrong: number }>();
     const statMap = new Map(stats.map((r) => [r.pairId, r]));
+
+    // Teacher «Misolsiz» filtri uchun — har juftlikdagi misol gaplar soni (bitta GROUP BY)
+    const exampleCounts = await this.exampleRepo
+      .createQueryBuilder('e')
+      .select('e.pairId', 'pairId')
+      .addSelect('COUNT(*)::int', 'cnt')
+      .where('e.pairId IN (:...pairIds)', { pairIds: pairs.map((p) => p.id) })
+      .groupBy('e.pairId')
+      .getRawMany<{ pairId: string; cnt: number }>();
+    const exampleMap = new Map(exampleCounts.map((r) => [r.pairId, Number(r.cnt)]));
 
     return pairs.map((p) => {
       const st = statMap.get(p.id);
@@ -457,6 +466,7 @@ export class VocabularyService {
         attempts,
         wrongAttempts,
         difficulty:    attempts > 0 ? wrongAttempts / attempts : 0,
+        exampleCount:  exampleMap.get(p.id) ?? 0,
       };
     });
   }
@@ -774,7 +784,11 @@ export class VocabularyService {
     const now = new Date();
     const mastered = progressList.filter((p) => p.status === VocabStatus.mastered).length;
     const learning = progressList.filter((p) => p.status === VocabStatus.learning).length;
-    const hard     = progressList.filter((p) => p.wrongAttempts > p.attempts / 2 && p.attempts > 0).length;
+    // «Qiynalgan» = «O'sish nuqtalari» ro'yxati bilan BIR XIL qoida (VocabularyLearnService.isGrowth, 2026-11-22):
+    // kamida N marta xato, hali mustahkam emas va mashq bilan ro'yxatdan chiqarilmagan
+    const hard     = progressList.filter(
+      (p) => p.wrongAttempts >= LEARN_RULES.growthMinWrong && p.status !== VocabStatus.mastered && !p.growthCleared,
+    ).length;
     const dueToday = progressList.filter((p) => p.nextReviewAt && p.nextReviewAt <= now).length;
     const overdue  = progressList.filter((p) => p.nextReviewAt && now.getTime() - p.nextReviewAt.getTime() > OVERDUE_MS).length;
 
@@ -1453,26 +1467,53 @@ export class VocabularyService {
     };
   }
 
-  // ─── Admin: TTS yo'q so'zlar uchun qayta generatsiya ────────────────────────
+  // ─── Talaffuz: ElevenLabs bilan to'ldirish ──────────────────────────────────
 
-  async regenerateMissingTts(): Promise<{ total: number; success: number; failed: number }> {
-    const words = await this.wordRepo.find({
-      where: { lang: 'en', voiceFileId: IsNull() },
-    });
+  /** So'z talaffuzini fonda yaratadi va `voice_file_id` ga yozadi. Xato — faqat log. */
+  private voiceWordInBackground(wordId: string, text: string): void {
+    void this.ttsService
+      .generate(text, 'vocabulary')
+      .then((voiceFileId) => (voiceFileId ? this.wordRepo.update(wordId, { voiceFileId }) : undefined))
+      .catch((err) => this.logger.warn(`So'z talaffuzi yozilmadi (${wordId}): ${(err as Error).message}`));
+  }
+
+  /**
+   * Talaffuzi yo'q, eski Google TTS bilan yaratilgan (`/uploads/tts/` dan boshqa) YOKI joriy «Lug'at ovozi»dan
+   * boshqa ovozda yaratilgan inglizcha so'zlar qayta ovozlashtiriladi. `lessonId` berilsa — faqat shu dars so'zlari.
+   * Bir xil so'z keshdan olinadi — kredit qayta sarflanmaydi.
+   */
+  async regenerateMissingTts(lessonId?: string): Promise<{ total: number; success: number; failed: number }> {
+    const qb = this.wordRepo
+      .createQueryBuilder('w')
+      .where('w.lang = :lang', { lang: 'en' })
+      .andWhere(
+        `(w.voiceFileId IS NULL OR w.voiceFileId NOT LIKE '/uploads/tts/%'
+          OR NOT EXISTS (SELECT 1 FROM tts_audio ta WHERE ta.url = w.voiceFileId AND ta.voice_id = :voiceId))`,
+        { voiceId: await this.ttsService.voiceFor('vocabulary') },
+      );
+    if (lessonId) qb.andWhere('w.lessonId = :lessonId', { lessonId });
+    const words = await qb.getMany();
 
     let success = 0;
     let failed  = 0;
 
-    for (const word of words) {
-      const voiceFileId = await this.ttsService.generate(word.word);
-      if (voiceFileId) {
-        await this.wordRepo.update(word.id, { voiceFileId });
-        success++;
-      } else {
-        failed++;
+    // 4 ta parallel — 70 so'zli dars ~20 s da tugaydi (so'rov Nginx/brauzer timeout'iga yetmasin)
+    let next = 0;
+    const worker = async () => {
+      while (next < words.length) {
+        const word = words[next++];
+        const voiceFileId = await this.ttsService.generate(word.word, 'vocabulary');
+        if (voiceFileId) {
+          await this.wordRepo.update(word.id, { voiceFileId });
+          success++;
+        } else {
+          failed++;
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, words.length) }, worker));
 
     return { total: words.length, success, failed };
   }
+
 }

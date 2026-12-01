@@ -1,8 +1,9 @@
-import { Column, Entity, ManyToOne, JoinColumn } from 'typeorm';
+import { Column, Entity, ManyToOne, JoinColumn, Index } from 'typeorm';
 import { BaseEntity } from './base.entity';
 import { VocabularyRelation } from './vocabulary-relation.entity';
 
 @Entity({ name: 'vocabulary_examples' })
+@Index('IDX_vocab_examples_pair_id', ['pairId'])
 export class VocabularyExample extends BaseEntity {
   @Column({ type: 'uuid', name: 'pair_id' })
   pairId: string;

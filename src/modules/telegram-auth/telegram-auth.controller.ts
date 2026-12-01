@@ -9,7 +9,7 @@ function clientIp(req: any): string {
   return forwarded || req.ip || 'unknown';
 }
 
-/** Telegram orqali kirish / ro'yxatdan o'tish (DinoEnglish Telegram boti) */
+/** Telegram orqali kirish / ro'yxatdan o'tish (EduStar Telegram boti) */
 @Controller('auth/telegram')
 @UseGuards(GuardService)
 export class TelegramAuthController {

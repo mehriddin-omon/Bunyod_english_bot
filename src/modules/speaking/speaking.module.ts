@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { GuardModule } from '@my/common';
 import { SpeakingSubmission } from 'src/common/core/entitys/speaking-submission.entity';
+import { LessonSpeakingTask } from 'src/common/core/entitys/lesson-speaking-task.entity';
 import { LessonScoreModule } from 'src/common/services/lesson-score.module';
 import { LessonGatingModule } from 'src/common/services/lesson-gating.module';
 import { GamificationModule } from '../gamification/gamification.module';
@@ -17,7 +18,7 @@ import { SpeakingController, SpeakingTeacherController } from './speaking.contro
 @Module({
   imports: [
     GuardModule,
-    TypeOrmModule.forFeature([SpeakingSubmission]),
+    TypeOrmModule.forFeature([SpeakingSubmission, LessonSpeakingTask]),
     GamificationModule,
     LessonScoreModule,
     LessonGatingModule,

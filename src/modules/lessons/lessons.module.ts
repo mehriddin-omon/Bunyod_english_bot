@@ -13,9 +13,11 @@ import { ReadingContent } from 'src/common/core/entitys/reading-content.entity';
 import { ListeningContent } from 'src/common/core/entitys/listening-content.entity';
 import { ListeningTranscript } from 'src/common/core/entitys/listening-transcript.entity';
 import { QuizContent } from 'src/common/core/entitys/quiz-content.entity';
+import { LessonVideo } from 'src/common/core/entitys/lesson-video.entity';
 import { Exercise } from 'src/common/core/entitys/exercise.entity';
 import { ExerciseItem } from 'src/common/core/entitys/exercise-item.entity';
 import { StudentAnswer } from 'src/common/core/entitys/student-answer.entity';
+import { TemplateAttempt } from 'src/common/core/entitys/template-attempt.entity';
 import { UserGamification, XpTransaction } from 'src/common/core/entitys/gamification.entity';
 import { Vocabulary } from 'src/common/core/entitys/vocabulary.entity';
 import { VocabularyRelation } from 'src/common/core/entitys/vocabulary-relation.entity';
@@ -39,9 +41,11 @@ import { GamificationModule } from '../gamification/gamification.module';
       ListeningContent,
       ListeningTranscript,
       QuizContent,
+      LessonVideo,
       Exercise,
       ExerciseItem,
       StudentAnswer,
+      TemplateAttempt,
       UserGamification,
       Vocabulary,
       VocabularyRelation,

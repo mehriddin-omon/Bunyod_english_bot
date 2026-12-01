@@ -40,6 +40,12 @@ export class VocabularyStudentController {
     return this.coinTestService.answer(req.user.sub, testId, body.pairId, body.answer ?? null);
   }
 
+  /** POST /vocabulary/coin-test/:testId/served — navbatdagi karta ko'rsatildi (taymer boshlanadi) */
+  @Post('coin-test/:testId/served')
+  servedCoinTest(@Req() req: any, @Param('testId') testId: string, @Body() body: CoinTestAnswerDto) {
+    return this.coinTestService.served(req.user.sub, testId, body.pairId);
+  }
+
   /** POST /vocabulary/coin-test/:testId/abandon — ✕: urinish sarflanadi */
   @Post('coin-test/:testId/abandon')
   abandonCoinTest(@Req() req: any, @Param('testId') testId: string) {

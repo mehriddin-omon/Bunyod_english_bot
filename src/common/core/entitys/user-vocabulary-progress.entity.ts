@@ -11,6 +11,7 @@ export enum VocabStatus {
 
 @Entity({ name: 'user_vocabulary_progress' })
 @Index(['userId', 'pairId'], { unique: true })
+@Index('IDX_uvp_pair_id', ['pairId'])
 export class UserVocabularyProgress extends BaseEntity {
   @Column({ type: 'uuid', name: 'user_id' })
   userId: string;

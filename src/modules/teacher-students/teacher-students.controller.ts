@@ -43,6 +43,12 @@ export class TeacherStudentsController {
     return this.service.getGroups(req.user.sub, req.user.role);
   }
 
+  /** Bosh sahifa «Haftalik faollik» — joriy haftaning har kuni faol o'quvchilar ulushi */
+  @Get('weekly-activity')
+  async getWeeklyActivity(@Request() req) {
+    return this.service.getWeeklyActivity(req.user.sub, req.user.role);
+  }
+
   /** Yuqoridagi KPI kartalar */
   @Get('summary')
   async getSummary(@Request() req) {
