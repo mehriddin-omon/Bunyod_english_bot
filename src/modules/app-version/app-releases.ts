@@ -165,8 +165,27 @@ const NOTES_1_2_4: ReleaseNote[] = [
   },
 ];
 
+/** 1.3.0 — bo'lim natijalari, grammatika videolari, yangilash majburiy (2026-12) */
+const NOTES_1_3_0: ReleaseNote[] = [
+  {
+    icon: 'lesson',
+    title: "Bo'lim natijalari",
+    text: "Har bo'lim tugaganda natija ko'rinadi, dars esa hamma bo'lim 85% dan o'tganda yakunlanadi.",
+  },
+  {
+    icon: 'video',
+    title: 'Grammatika videolari',
+    text: "Grammatikada video, qoida kartalari va mashqlar o'qituvchi tanlagan tartibda chiqadi.",
+  },
+  {
+    icon: 'fix',
+    title: 'Tuzatishlar',
+    text: "Ishlangan mashq oxirgi javoblaringiz bilan ochiladi, topilgan xatolar tuzatildi.",
+  },
+];
+
 export const ANDROID_RELEASES: AppRelease[] = [
-  { versionCode: 12, versionName: '1.2.4', notes: NOTES_1_2_4 },
+  { versionCode: 12, versionName: '1.3.0', notes: NOTES_1_3_0 },
   { versionCode: 11, versionName: '1.2.4', notes: NOTES_1_2_4 },
   { versionCode: 10, versionName: '1.2.3', notes: NOTES_1_2_3 },
   { versionCode: 9, versionName: '1.2.2', notes: NOTES_1_2_2 },
