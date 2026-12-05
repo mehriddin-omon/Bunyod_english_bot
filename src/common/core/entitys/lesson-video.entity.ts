@@ -4,9 +4,20 @@ import { Lesson } from './lesson.entity';
 
 export type LessonVideoSource = 'upload' | 'youtube';
 
-/** Video qaysi bo'lim ICHIDA ko'rinadi (2026-11-23). null — eski yozuv (ilova Grammatikaning umumiy videosi deb oladi) */
-export type LessonVideoSection = 'grammar' | 'listening' | 'reading' | 'speaking' | 'writing';
-export const LESSON_VIDEO_SECTIONS: readonly LessonVideoSection[] = ['grammar', 'listening', 'reading', 'speaking', 'writing'];
+/**
+ * Video qaysi bo'lim ICHIDA ko'rinadi (2026-11-23). null — eski yozuv (ilova Grammatikaning umumiy videosi deb oladi).
+ * Har bo'limda bir NECHTA video bo'lishi mumkin (2026-12-03) — `order_index` bo'yicha tartiblanadi.
+ * `pronunciation` (2026-12-03) — darsdagi alohida «Pronunciation» bo'limi: faqat videolar, dars balliga kirmaydi.
+ */
+export type LessonVideoSection = 'grammar' | 'listening' | 'reading' | 'speaking' | 'writing' | 'pronunciation';
+export const LESSON_VIDEO_SECTIONS: readonly LessonVideoSection[] = [
+  'grammar',
+  'listening',
+  'reading',
+  'speaking',
+  'writing',
+  'pronunciation',
+];
 
 /** Videodagi bo'lim (vaqt belgisi): `t` — soniya */
 export interface LessonVideoChapter {

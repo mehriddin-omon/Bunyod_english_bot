@@ -22,7 +22,7 @@ import { LessonProgressStatus, LessonStatus, Role, StudentAnswerBlockType, XpSou
 export type SectionType = 'grammar' | 'reading' | 'listening' | 'quiz' | 'vocabulary';
 
 /** Bir bo'limdagi statik mashqlar: nechtasi ishlangan va jami nechta */
-type SectionProgress = { done: number; total: number };
+type SectionProgress = { done: number; total: number; mastered?: number };
 
 /**
  * GRAMMATIKA O'TISH CHEGARASI (2026-11-28): grammatika bo'limi umumiy foizi (statik mashqlarning
@@ -31,6 +31,14 @@ type SectionProgress = { done: number; total: number };
  * o'quvchi qayta ishlab foizni oshiradi. Ilovadagi nusxa: `useLessonAutoComplete.ts` (GRAMMAR_PASS_PERCENT).
  */
 export const GRAMMAR_PASS_PERCENT = 85;
+
+/**
+ * BO'LIM O'TISH CHEGARASI (2026-12-04): reading, listening, test va lug'at ham shundan
+ * kam bo'lsa tugallanmagan — dars yakunlanmaydi, ketma-ket qulfda keyingi dars ochilmaydi.
+ * Lug'at foizi = mustahkam so'zlar / darsdagi so'zlar (teacher paneldagi «Lug'at» kartasi bilan bir xil).
+ * Ilovadagi nusxa: `useLessonAutoComplete.ts` (SECTION_PASS_PERCENT).
+ */
+export const SECTION_PASS_PERCENT = 85;
 
 /**
  * Grammar bo'limining bajarilish ulushi (0–1).
@@ -393,10 +401,11 @@ export class LessonsService {
     const result = new Map<string, SectionProgress>();
     if (lessonIds.length === 0) return result;
 
-    const rows: { lesson_id: string; total: number; done: number }[] = await this.xpRepo.query(
+    const rows: { lesson_id: string; total: number; done: number; mastered: number }[] = await this.xpRepo.query(
       `SELECT v.lesson_id,
               COUNT(*)::int AS total,
-              COUNT(uvp.id) FILTER (WHERE uvp.status <> 'new')::int AS done
+              COUNT(uvp.id) FILTER (WHERE uvp.status <> 'new')::int AS done,
+              COUNT(uvp.id) FILTER (WHERE uvp.status = 'mastered')::int AS mastered
          FROM vocabulary_relations r
          JOIN vocabularys v ON v.id = r.vocabulary_id AND v.lang = 'en'
     LEFT JOIN user_vocabulary_progress uvp ON uvp.pair_id = r.id AND uvp.user_id = $1
@@ -406,7 +415,7 @@ export class LessonsService {
     );
 
     for (const row of rows) {
-      result.set(row.lesson_id, { done: Number(row.done), total: Number(row.total) });
+      result.set(row.lesson_id, { done: Number(row.done), total: Number(row.total), mastered: Number(row.mastered) });
     }
     return result;
   }
@@ -662,6 +671,8 @@ export class LessonsService {
       type: 'grammar' as const,
       order: 0,
       grammarPage: g.pageName,
+      /** Aralash tartib (2026-12-05): `v:<videoId>` | `rules` | `ex:<exerciseId>`; null — standart */
+      layout: g.layout ?? null,
       exercises: exercisesForOwner(g.id),
     }));
     const readingBlocks = readings.map((r) => ({
@@ -847,6 +858,31 @@ export class LessonsService {
           };
         }
 
+        // 85% SHARTI (reading, listening, test, lug'at): ishlangan, lekin foiz yetmaydi — tugallanmagan
+        if (!isCompleted && s.type !== 'grammar') {
+          const pct =
+            s.type === 'vocabulary'
+              ? vocabulary && vocabulary.total > 0
+                ? Math.round(((vocabulary.mastered ?? 0) / vocabulary.total) * 100)
+                : null
+              : s.score !== null
+                ? Math.round(Number(s.score))
+                : null;
+          // Izoh faqat bo'lim ishlangan bo'lsa (lug'atda — kamida bitta so'z mashq qilingan)
+          const touched = s.type === 'vocabulary' ? (vocabulary?.done ?? 0) > 0 : s.score !== null;
+          if (pct !== null && pct < SECTION_PASS_PERCENT) {
+            return {
+              ...s,
+              score: s.type === 'vocabulary' ? pct : s.score,
+              progressPercent: Math.min(progressPercent, 99),
+              doneCount: tracked ? tracked.done : null,
+              totalCount: tracked ? tracked.total : null,
+              completed: false,
+              note: touched ? `Natija ${pct}% · o'tish uchun ${SECTION_PASS_PERCENT}% kerak` : undefined,
+            };
+          }
+        }
+
         return {
           ...s,
           /** bo'limning bajarilish foizi, 0–100 */
@@ -890,8 +926,8 @@ export class LessonsService {
         ? { status: progress.status, score: progress.score, attempts: progress.attempts, timeSpent: progress.timeSpentSec }
         : null,
       /**
-       * Mehmon akkauntga yopiq dars: sarlavha va bo'limlar ko'rinadi, lekin kontent
-       * endpointlari 403 (GUEST_LESSON_LIMIT) beradi — ilova «Akkauntni saqlang» ko'rsatadi.
+       * Mehmon statusidagi o'quvchiga yopiq dars: sarlavha va bo'limlar ko'rinadi, lekin kontent
+       * endpointlari 403 (GUEST_LESSON_LIMIT) beradi — ilova «o'qituvchingizga murojaat qiling» ko'rsatadi.
        */
       guestLocked: guestOpen ? !guestOpen.has(lessonId) : false,
       /** ketma-ket qulf: oldingi dars tugatilmagan (talaba uchun) */

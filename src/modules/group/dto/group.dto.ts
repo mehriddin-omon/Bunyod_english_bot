@@ -76,10 +76,10 @@ export class SetStudentFreeDto {
   isFree: boolean;
 }
 
-/** Kirish rejimi: Cheklangan · Erkin · Mustaqil (barcha darslar ochiq) */
+/** O'quvchi statusi: Mehmon · Guruhli · Erkin · Mustaqil (`restricted` — eski nom, Guruhli) */
 export class SetStudentAccessDto {
-  @IsIn(['restricted', 'free', 'independent'])
-  mode: 'restricted' | 'free' | 'independent';
+  @IsIn(['guest', 'group', 'restricted', 'free', 'independent'])
+  mode: 'guest' | 'group' | 'restricted' | 'free' | 'independent';
 }
 
 export class UnlockNextDto {

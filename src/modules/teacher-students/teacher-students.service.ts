@@ -11,6 +11,8 @@ import { StudentProfile } from 'src/common/core/entitys/student-profile.entity';
 import { UserGamification } from 'src/common/core/entitys/gamification.entity';
 import { AssignmentSubmission } from 'src/common/core/entitys/assignment.entity';
 import { Schedule } from 'src/common/core/entitys/schedule.entity';
+import { GroupMemberSettings } from 'src/common/core/entitys/group-member-settings.entity';
+import { LessonGatingService, StudentAccessMode, normalizeAccessMode } from 'src/common/services/lesson-gating.service';
 import {
   CreateStudentDto,
   ResetStudentPasswordDto,
@@ -70,8 +72,10 @@ function relativeLabel(date: Date | null): string {
 /** Ro'yxat filtrlari — endi mijozda emas, bazada qo'llanadi (sahifalash uchun) */
 export type RosterAccessFilter = 'all' | 'active' | 'blocked';
 export type RosterAddedFilter = 'all' | 'today' | '7d' | '30d';
-/** Mehmon akkauntlar: barchasi (standart) · faqat mehmonlar · mehmonsiz */
+/** Mehmon statusi: barchasi (standart) · faqat mehmonlar · mehmonsiz */
 export type RosterGuestFilter = 'all' | 'only' | 'exclude';
+/** O'quvchi statusi (dars ochilishi) bo'yicha filtr */
+export type RosterStatusFilter = 'all' | StudentAccessMode;
 
 export type RosterSortKey = 'name' | 'phone' | 'address' | 'level' | 'added' | 'status';
 export type RosterSortOrder = 'asc' | 'desc';
@@ -83,6 +87,7 @@ export interface RosterQuery {
   access?: RosterAccessFilter;
   added?: RosterAddedFilter;
   guests?: RosterGuestFilter;
+  status?: RosterStatusFilter;
   sort?: RosterSortKey;
   order?: RosterSortOrder;
 }
@@ -211,7 +216,9 @@ export class TeacherStudentsService {
     @InjectRepository(UserGamification) private readonly gamificationRepo: Repository<UserGamification>,
     @InjectRepository(AssignmentSubmission) private readonly submissionRepo: Repository<AssignmentSubmission>,
     @InjectRepository(Schedule) private readonly scheduleRepo: Repository<Schedule>,
+    @InjectRepository(GroupMemberSettings) private readonly settingsRepo: Repository<GroupMemberSettings>,
     @InjectDataSource() private readonly ds: DataSource,
+    private readonly gating: LessonGatingService,
   ) {}
 
   private readonly logger = new Logger(TeacherStudentsService.name);
@@ -269,13 +276,13 @@ export class TeacherStudentsService {
       this.userRepo.count({ where: { role: Role.student } }),
       this.userRepo.count({ where: { role: Role.student, isActive: false } }),
       this.countNewStudents(daysAgo(7)),
-      this.userRepo.count({ where: { role: Role.student, isGuest: true } }),
+      this.userRepo.count({ where: { role: Role.student, accessMode: 'guest' } }),
     ]);
 
     return {
       groupCount: groups.length,
       totalStudents: total,
-      // totalStudents ichida — ilovada "Boshlash" bilan akkaunt ochmagan mehmonlar
+      // totalStudents ichida — Mehmon statusidagilar (har yangi ro'yxatdan o'tgan o'quvchi)
       guestStudents: guests,
       activeStudents: total - blocked,
       blockedStudents: blocked,
@@ -364,9 +371,13 @@ export class TeacherStudentsService {
     if (access === 'active') usersQb.andWhere('u.is_active = true');
     if (access === 'blocked') usersQb.andWhere('u.is_active = false');
 
-    // Mehmonlar filtri
-    if (guests === 'only') usersQb.andWhere('u.is_guest = true');
-    if (guests === 'exclude') usersQb.andWhere('u.is_guest = false');
+    // Mehmonlar filtri (Mehmon statusi — `access_mode`, parolsiz akkaunt emas)
+    if (guests === 'only') usersQb.andWhere("u.access_mode = 'guest'");
+    if (guests === 'exclude') usersQb.andWhere("u.access_mode <> 'guest'");
+
+    // Status filtri
+    const status = query.status;
+    if (status && status !== 'all') usersQb.andWhere('u.access_mode = :status', { status });
 
     // Qo'shilgan sana filtri
     const since = rosterAddedSince(added);
@@ -409,6 +420,31 @@ export class TeacherStudentsService {
       ]),
     );
 
+    // Guruhlar va qo'shimcha ochilgan darslar — bitta so'rovda (N+1 emas)
+    const groupRows: { user_id: string; group_id: string; name: string; manual: number | null }[] = await this.ds.query(
+      `SELECT gm.user_id, g.id AS group_id, g.name, s.manual_unlock_ceiling AS manual
+         FROM group_members gm
+         JOIN groups g ON g.id = gm.group_id
+         LEFT JOIN group_member_settings s ON s.group_id = gm.group_id AND s.user_id = gm.user_id
+        WHERE gm.user_id = ANY($1::uuid[])
+        ORDER BY g.name`,
+      [users.map((u) => u.id)],
+    );
+    const groupsByUser = new Map<string, { id: string; name: string; manual: number | null }[]>();
+    for (const r of groupRows) {
+      if (!groupsByUser.has(r.user_id)) groupsByUser.set(r.user_id, []);
+      groupsByUser.get(r.user_id)!.push({ id: r.group_id, name: r.name, manual: r.manual == null ? null : Number(r.manual) });
+    }
+    // Guruh chegarasi har guruh uchun bir marta
+    const ceilingByGroup = new Map<string, number>();
+    const groupIds = [...new Set(groupRows.map((r) => r.group_id))];
+    if (groupIds.length) {
+      const groupEntities = await this.groupRepo.find({ where: { id: In(groupIds) } });
+      await Promise.all(
+        groupEntities.map(async (g) => ceilingByGroup.set(g.id, await this.gating.getGroupCeilingIndex(g))),
+      );
+    }
+
     const students = users.map((u) => ({
       id: u.id,
       firstName: u.firstName ?? '',
@@ -427,6 +463,15 @@ export class TeacherStudentsService {
       createdAtLabel: dateLabel(u.createdAt),
       // Holat = tizimga kira olishi (faollik emas)
       isActive: u.isActive !== false,
+      /** O'quvchi statusi (dars ochilishi) */
+      accessMode: normalizeAccessMode(u.accessMode),
+      groups: (groupsByUser.get(u.id) ?? []).map((g) => ({ id: g.id, name: g.name })),
+      /** Guruh chegarasidan tashqari qo'shimcha ochilgan darslar soni (faqat Guruhli uchun ma'noli) */
+      extraLessons: (() => {
+        const g = groupsByUser.get(u.id)?.[0];
+        if (!g || g.manual == null) return 0;
+        return Math.max(0, g.manual - (ceilingByGroup.get(g.id) ?? 0));
+      })(),
     }));
 
     return { total, page, limit, pageCount, students };
@@ -525,6 +570,44 @@ export class TeacherStudentsService {
     return {
       isActive: user.isActive,
       message: dto.isActive ? 'Kirish ochildi' : 'Kirish bloklandi',
+    };
+  }
+
+  // ────────────────────────────────────────────────────────────────────────
+  // PATCH /teacher/students/:id/status — o'quvchi statusi (dars ochilishi)
+  // ────────────────────────────────────────────────────────────────────────
+  async setStatus(id: string, mode: StudentAccessMode) {
+    const user = await this.findStudent(id);
+    if (mode === 'guest') {
+      const [{ n }] = await this.ds.query(`SELECT count(*)::int AS n FROM group_members WHERE user_id = $1`, [id]);
+      if (Number(n) > 0) {
+        throw new BadRequestException("Guruhdagi o'quvchini Mehmon qilib bo'lmaydi. Avval guruhdan chiqaring.");
+      }
+    }
+    user.accessMode = mode;
+    await this.userRepo.save(user);
+    return { id, accessMode: mode, message: "Status o'zgartirildi" };
+  }
+
+  // ────────────────────────────────────────────────────────────────────────
+  // POST /teacher/students/:id/unlock-next — Guruhli o'quvchiga keyingi darsni qo'shimcha ochish
+  // ────────────────────────────────────────────────────────────────────────
+  async unlockNext(id: string) {
+    const user = await this.findStudent(id);
+    if (normalizeAccessMode(user.accessMode) !== 'group') {
+      throw new BadRequestException("Qo'shimcha dars faqat «Guruhli» statusdagi o'quvchiga ochiladi");
+    }
+    const group = await this.gating.findStudentGroup(id);
+    if (!group) throw new BadRequestException("O'quvchi hech qaysi guruhda emas");
+    const groupCeiling = await this.gating.getGroupCeilingIndex(group);
+    let settings = await this.settingsRepo.findOne({ where: { groupId: group.id, userId: id } });
+    if (!settings) settings = this.settingsRepo.create({ groupId: group.id, userId: id });
+    settings.manualUnlockCeiling = Math.max(groupCeiling, settings.manualUnlockCeiling ?? -1) + 1;
+    await this.settingsRepo.save(settings);
+    return {
+      id,
+      extraLessons: Math.max(0, settings.manualUnlockCeiling - groupCeiling),
+      message: "Keyingi dars ochildi",
     };
   }
 

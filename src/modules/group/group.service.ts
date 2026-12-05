@@ -19,7 +19,7 @@ import {
   SetStudentAccessDto,
   UnlockNextDto,
 } from './dto/group.dto';
-import { LessonGatingService, accessModeOf } from 'src/common/services/lesson-gating.service';
+import { LessonGatingService, StudentAccessMode, normalizeAccessMode } from 'src/common/services/lesson-gating.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
@@ -144,6 +144,7 @@ export class GroupService {
 
     if (dto.studentIds?.length) {
       group.members = await this.userRepo.find({ where: { id: In(dto.studentIds) } });
+      this.assertNoGuests(group.members);
     }
 
     const saved = await this.groupRepo.save(group);
@@ -291,6 +292,7 @@ export class GroupService {
 
     if (newUserIds.length) {
       const newUsers = await this.userRepo.find({ where: { id: In(newUserIds) } });
+      this.assertNoGuests(newUsers);
       group.members = [...group.members, ...newUsers];
       await this.groupRepo.save(group);
       await this.notifyStudents(newUserIds, group.id, group.name);
@@ -363,7 +365,7 @@ export class GroupService {
     const ceilingLesson = lessonOrder[ceilingIndex] ?? null;
     const memberIds = group.members.map((m) => m.id);
 
-    const [progressRecords, settingsRecords] = await Promise.all([
+    const [progressRecords, settingsRecords, modeRows] = await Promise.all([
       ceilingLesson && memberIds.length
         ? this.progressRepo.find({
             where: { lessonId: ceilingLesson.id, userId: In(memberIds), status: LessonProgressStatus.completed },
@@ -372,7 +374,11 @@ export class GroupService {
       memberIds.length
         ? this.settingsRepo.find({ where: { groupId, userId: In(memberIds) } })
         : Promise.resolve([] as GroupMemberSettings[]),
+      memberIds.length
+        ? this.userRepo.find({ where: { id: In(memberIds) }, select: { id: true, accessMode: true } })
+        : Promise.resolve([] as User[]),
     ]);
+    const modeByUser = new Map(modeRows.map((u) => [u.id, normalizeAccessMode(u.accessMode)]));
 
     const completedUserIds = new Set(progressRecords.map((p) => p.userId));
     const settingsByUser = new Map(settingsRecords.map((s) => [s.userId, s]));
@@ -383,7 +389,7 @@ export class GroupService {
       lastName: string | null;
       isFree: boolean;
       isIndependent: boolean;
-      accessMode: ReturnType<typeof accessModeOf>;
+      accessMode: StudentAccessMode;
       manualUnlockCeiling: number | null;
     }> = [];
     const notCompleted: typeof completed = [];
@@ -394,9 +400,9 @@ export class GroupService {
         studentId: member.id,
         firstName: member.firstName,
         lastName: member.lastName,
-        isFree: settings?.isFree ?? false,
-        isIndependent: settings?.isIndependent ?? false,
-        accessMode: accessModeOf(settings),
+        isFree: ['free', 'independent'].includes(modeByUser.get(member.id) ?? 'guest'),
+        isIndependent: modeByUser.get(member.id) === 'independent',
+        accessMode: modeByUser.get(member.id) ?? 'guest',
         manualUnlockCeiling: settings?.manualUnlockCeiling ?? null,
       };
       (completedUserIds.has(member.id) ? completed : notCompleted).push(entry);
@@ -412,45 +418,37 @@ export class GroupService {
     };
   }
 
+  /** Eski endpoint (Erkin ha/yo'q) — endi o'quvchi statusini yozadi */
   async setStudentFree(groupId: string, studentId: string, dto: SetStudentFreeDto, userId: string, role: string) {
-    const group = await this.groupRepo.findOne({ where: { id: groupId }, relations: ['members'] });
-    if (!group) throw new NotFoundException('Group not found');
-    if (role === Role.teacher && group.teacherId !== userId) throw new ForbiddenException('Access denied');
-    if (!group.members.some((m) => m.id === studentId)) {
-      throw new NotFoundException("Bu o'quvchi guruh a'zosi emas");
-    }
-
-    let settings = await this.settingsRepo.findOne({ where: { groupId, userId: studentId } });
-    if (!settings) settings = this.settingsRepo.create({ groupId, userId: studentId });
-    settings.isFree = dto.isFree;
-    // Erkin bekor qilinsa «Mustaqil» ham bekor (eski endpoint bilan mos)
-    if (!dto.isFree) settings.isIndependent = false;
-    await this.settingsRepo.save(settings);
-
-    return { studentId, isFree: settings.isFree, accessMode: accessModeOf(settings) };
+    await this.assertGroupMember(groupId, studentId, userId, role);
+    const mode = await this.writeStudentMode(studentId, dto.isFree ? 'free' : 'group');
+    return { studentId, isFree: mode !== 'group', accessMode: mode };
   }
 
   /**
-   * Kirish rejimi (teacher → guruh → «Dars ochilishi»):
-   *  - restricted — guruh chegarasi + ketma-ket qulf;
-   *  - free       — guruh chegarasisiz, lekin ketma-ket (oldingi dars tugatilishi kerak);
-   *  - independent — «Mustaqil»: barcha darslar ochiq, 1-darsni ishlamasa ham.
+   * Eski endpoint (guruh → «Dars ochilishi») — endi o'quvchi statusini (`users.access_mode`) yozadi.
+   * Asosiy joy: `PATCH /teacher/students/:id/status`.
    */
   async setStudentAccess(groupId: string, studentId: string, dto: SetStudentAccessDto, userId: string, role: string) {
+    await this.assertGroupMember(groupId, studentId, userId, role);
+    const mode = await this.writeStudentMode(studentId, normalizeAccessMode(dto.mode));
+    return { studentId, accessMode: mode, isFree: mode === 'free' || mode === 'independent', isIndependent: mode === 'independent' };
+  }
+
+  private async assertGroupMember(groupId: string, studentId: string, userId: string, role: string) {
     const group = await this.groupRepo.findOne({ where: { id: groupId }, relations: ['members'] });
     if (!group) throw new NotFoundException('Group not found');
     if (role === Role.teacher && group.teacherId !== userId) throw new ForbiddenException('Access denied');
     if (!group.members.some((m) => m.id === studentId)) {
       throw new NotFoundException("Bu o'quvchi guruh a'zosi emas");
     }
+  }
 
-    let settings = await this.settingsRepo.findOne({ where: { groupId, userId: studentId } });
-    if (!settings) settings = this.settingsRepo.create({ groupId, userId: studentId });
-    settings.isFree = dto.mode !== 'restricted';
-    settings.isIndependent = dto.mode === 'independent';
-    await this.settingsRepo.save(settings);
-
-    return { studentId, accessMode: accessModeOf(settings), isFree: settings.isFree, isIndependent: settings.isIndependent };
+  private async writeStudentMode(studentId: string, mode: StudentAccessMode): Promise<StudentAccessMode> {
+    // Guruh a'zosini Mehmon qilib bo'lmaydi (Mehmon guruhga qo'shilmaydi)
+    if (mode === 'guest') throw new BadRequestException("Guruhdagi o'quvchini Mehmon qilib bo'lmaydi");
+    await this.userRepo.update({ id: studentId }, { accessMode: mode });
+    return mode;
   }
 
   async unlockNextForStudents(groupId: string, dto: UnlockNextDto, userId: string, role: string) {
@@ -471,6 +469,17 @@ export class GroupService {
     }
 
     return { unlocked: targetIds.length };
+  }
+
+  /** Mehmon statusidagi o'quvchi guruhga qo'shilmaydi — teacher avval statusini o'zgartiradi */
+  private assertNoGuests(users: User[]) {
+    const guests = users.filter((u) => u.role === Role.student && normalizeAccessMode(u.accessMode) === 'guest');
+    if (guests.length) {
+      const names = guests.map((u) => `${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() || u.username).join(', ');
+      throw new BadRequestException(
+        `Mehmon statusidagi o'quvchini guruhga qo'shib bo'lmaydi: ${names}. Avval «O'quvchilar» bo'limida statusini o'zgartiring.`,
+      );
+    }
   }
 
   private async notifyStudents(studentIds: string[], groupId: string, groupName: string) {

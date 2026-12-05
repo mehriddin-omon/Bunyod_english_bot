@@ -10,9 +10,11 @@ const MSG = {
   askContact: (name: string) =>
     `Assalomu alaykum, ${name}! 👋\n\n` +
     'EduStar — ingliz tilini o\'rganish ilovasi.\n\n' +
-    "Ro'yxatdan o'tish uchun pastdagi «📱 Telefon raqamni yuborish» tugmasini bosing. " +
+    "Ro'yxatdan o'tish uchun pastdagi «📱 Raqamni ulashish» tugmasini bosing. " +
+    "Bu raqamda akkauntingiz bo'lsa, yangisi ochilmaydi — eski akkauntingizga ulanadi. " +
     'Raqamingiz faqat sizni tanish va akkauntingizni tiklash uchun ishlatiladi.',
-  contactButton: '📱 Telefon raqamni yuborish',
+  // Ilovadagi yo'riqnoma («Botda «Raqamni ulashish» ni bosing») shu nom bilan — o'zgarsa ikkalasi
+  contactButton: '📱 Raqamni ulashish',
   confirmed: (name: string) =>
     `✅ ${name}, kirish tasdiqlandi!\n\n` +
     "Endi EduStar ilovasiga QAYTING (telefondagi «orqaga» tugmasi yoki ochiq ilovalar ro'yxati) — " +

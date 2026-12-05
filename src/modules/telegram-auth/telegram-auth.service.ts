@@ -35,8 +35,43 @@ function safeEqualHex(a: string, b: string): boolean {
 
 /** Telegram kontakti: "998901234567" / "+998901234567" → "+998901234567" */
 export function normalizeTgPhone(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
-  return `+${digits}`;
+  return `+${canonicalPhone(raw)}`;
+}
+
+/**
+ * Telefon raqamning solishtirish shakli — faqat raqamlar, O'zbekiston raqami doim 998 bilan:
+ * "+998 90 123-45-67", "998901234567", "90 123 45 67", "8 90 123 45 67" → "998901234567".
+ * Bazadagi eski yozuvlar har xil formatda bo'lishi mumkin (admin paneli formatni tekshirmagan) —
+ * SQL dagi `CANON_PHONE_SQL` aynan shu qoida.
+ */
+export function canonicalPhone(raw: string | null | undefined): string {
+  const d = (raw ?? '').replace(/\D/g, '');
+  if (d.length === 9) return `998${d}`;
+  if (d.length === 10 && d.startsWith('8')) return `998${d.slice(1)}`;
+  return d;
+}
+
+/** `canonicalPhone` ning SQL nusxasi (`u` aliasli users so'rovi uchun, entity property nomi bilan) */
+const PHONE_DIGITS_SQL = `regexp_replace(COALESCE(u.phoneNumber, ''), '[^0-9]', '', 'g')`;
+export const CANON_PHONE_SQL =
+  `(CASE WHEN length(${PHONE_DIGITS_SQL}) = 9 THEN '998' || ${PHONE_DIGITS_SQL} ` +
+  `WHEN length(${PHONE_DIGITS_SQL}) = 10 AND left(${PHONE_DIGITS_SQL}, 1) = '8' ` +
+  `THEN '998' || substr(${PHONE_DIGITS_SQL}, 2) ` +
+  `ELSE ${PHONE_DIGITS_SQL} END)`;
+
+/** Raqami `canon` (canonicalPhone) ga teng mehmon bo'lmagan akkauntlar, eng mosi birinchi */
+export function phoneLookupQuery(users: Repository<User>, canon: string) {
+  return users
+    .createQueryBuilder('u')
+    .where('u.isGuest = false')
+    .andWhere('u.phoneNumber IS NOT NULL')
+    .andWhere(`${CANON_PHONE_SQL} = :canon`, { canon })
+    .orderBy('CASE WHEN u.telegramId IS NULL THEN 0 ELSE 1 END', 'ASC')
+    .addOrderBy(`CASE WHEN u.role = '${Role.student}' THEN 0 ELSE 1 END`, 'ASC')
+    .addOrderBy('CASE WHEN u.isActive THEN 0 ELSE 1 END', 'ASC')
+    .addOrderBy('u.lastSeenAt', 'DESC', 'NULLS LAST')
+    .addOrderBy('u.createdAt', 'ASC')
+    .limit(5);
 }
 
 /** Telegram profilidan olinadigan ma'lumotlar */
@@ -142,7 +177,8 @@ export class TelegramAuthService {
     };
   }
 
-  async poll(requestId: string, pollSecret: string): Promise<TelegramPollResult> {
+  /** `newPassword` berilsa (parolni tiklash) — tasdiqlangan akkauntga shu parol qo'yiladi */
+  async poll(requestId: string, pollSecret: string, newPassword?: string): Promise<TelegramPollResult> {
     const req = await this.requests.findOne({ where: { id: requestId } });
     if (!req || !safeEqualHex(sha256(pollSecret), req.pollSecretHash)) {
       throw new NotFoundException("Kirish so'rovi topilmadi");
@@ -166,6 +202,9 @@ export class TelegramAuthService {
       if (user.isActive === false) {
         throw new ForbiddenException("Hisobingiz bloklangan. O'qituvchingizga murojaat qiling.");
       }
+      // Entity'ga yoziladi: issueTokens shu `user` ni save qiladi (alohida update qilinsa eski parol qaytib yozilardi).
+      // Eski sessiyalar ham bekor bo'ladi — issueTokens yangi refresh token qo'yadi.
+      if (newPassword) user.password = await bcrypt.hash(newPassword, 10);
       return { status: 'confirmed', ...(await this.auth.issueTokens(user)) };
     }
 
@@ -214,9 +253,11 @@ export class TelegramAuthService {
       order: { createdAt: 'DESC' },
     });
 
+    // 1) shu Telegram allaqachon bog'langan akkaunt, 2) shu raqamli ESKI akkaunt (format farqiga
+    // qaramay) — topilsa yangi akkaunt OCHILMAYDI, Telegram o'shanga bog'lanadi.
     let user =
       (await this.users.findOne({ where: { telegramId: String(from.id) } })) ??
-      (await this.users.findOne({ where: { phoneNumber: phone, isGuest: false } }));
+      (await this.findByPhone(phone));
 
     if (user) {
       if (user.isActive === false) return 'blocked';
@@ -246,6 +287,20 @@ export class TelegramAuthService {
     return user;
   }
 
+  /**
+   * Telefon raqami bo'yicha mavjud (mehmon emas) akkaunt. Raqamlar `canonicalPhone` shaklida
+   * solishtiriladi. Bir nechta chiqsa: Telegram bog'lanmagani → student → faol → oxirgi faollik.
+   */
+  async findByPhone(phone: string): Promise<User | null> {
+    const canon = canonicalPhone(phone);
+    if (canon.length < 9) return null;
+    const rows = await phoneLookupQuery(this.users, canon).getMany();
+    if (rows.length > 1) {
+      this.log.warn(`Telegram: ${rows.length} ta akkaunt bir xil raqamda — ${rows[0].id} tanlandi`);
+    }
+    return rows[0] ?? null;
+  }
+
   // ───────────────────────────── Ichki ─────────────────────────────
 
   /**
@@ -257,7 +312,10 @@ export class TelegramAuthService {
     if (from.username) user.telegramUsername = from.username;
     if (!user.firstName?.trim()) user.firstName = from.firstName?.trim() || user.firstName;
     if (!user.lastName?.trim() && from.lastName?.trim()) user.lastName = from.lastName.trim();
-    if (!user.phoneNumber) user.phoneNumber = phone;
+    // Bo'sh yoki boshqa formatda yozilgan raqam bir xil shaklga keltiriladi (+998XXXXXXXXX)
+    if (!user.phoneNumber || canonicalPhone(user.phoneNumber) === canonicalPhone(phone)) {
+      user.phoneNumber = phone;
+    }
     return this.users.save(user);
   }
 

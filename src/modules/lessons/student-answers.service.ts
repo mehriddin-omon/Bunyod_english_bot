@@ -313,9 +313,46 @@ export class StudentAnswersService {
     const total = scoredIds.length;
     const out = this.buildResult(blockId, results, correct, total);
     if (total > 0 && rows.length > 0) {
-      await this.updateProgressScore(userId, lessonId, SCORE_FIELD[blockType], out.percent);
+      // Bo'lim bali — darsdagi SHU TURDAGI BARCHA bloklar (Part 1, Part 2 …) bo'yicha (2026-12-05).
+      // Ilgari oxirgi yuborilgan Part foizi yozilardi: Part 2 = 100% bo'lsa Part 1 = 0% bo'lsa ham bo'lim «o'tdi».
+      const sectionPercent = await this.sectionPercent(userId, lessonId, blockType);
+      await this.updateProgressScore(userId, lessonId, SCORE_FIELD[blockType], sectionPercent ?? out.percent);
     }
     return { blockType, ...out, ...coins };
+  }
+
+  /**
+   * Bo'lim foizi: darsdagi shu turdagi barcha bloklarning ballga kiruvchi savollari, o'quvchining SO'NGGI javoblari
+   * bo'yicha (javob berilmagan savol — xato). Savol yo'q bo'lsa null.
+   */
+  private async sectionPercent(userId: string, lessonId: string, blockType: StudentAnswerBlockType): Promise<number | null> {
+    const repo = {
+      [StudentAnswerBlockType.quiz]: this.quizRepo,
+      [StudentAnswerBlockType.reading]: this.readingRepo,
+      [StudentAnswerBlockType.listening]: this.listeningRepo,
+      [StudentAnswerBlockType.grammar]: this.grammarRepo,
+    }[blockType] as Repository<{ id: string }>;
+    const blocks = await repo.find({ where: { lessonId } as any, select: ['id'] as any });
+    if (!blocks.length) return null;
+    const exercises = await this.exerciseRepo.find({
+      where: { ownerBlockType: blockType, ownerBlockId: In(blocks.map((b) => b.id)) },
+      relations: ['items'],
+    });
+    const scoredIds: string[] = [];
+    for (const ex of exercises) {
+      const template = isTemplateSettings(ex.settings) ? ex.settings : null;
+      for (const item of ex.items ?? []) {
+        const scored = template
+          ? isScoredItem(ex.exerciseType, template, item)
+          : ex.exerciseType !== QuizExerciseType.translation;
+        if (scored) scoredIds.push(item.id);
+      }
+    }
+    if (!scoredIds.length) return null;
+    const correct = await this.answerRepo.count({
+      where: { userId, blockType, questionId: In(scoredIds), isCorrect: true },
+    });
+    return Math.round((correct / scoredIds.length) * 100);
   }
 
   /**

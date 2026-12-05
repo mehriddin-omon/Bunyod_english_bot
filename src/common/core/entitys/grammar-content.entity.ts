@@ -13,4 +13,11 @@ export class GrammarContent extends BaseEntity {
 
   @Column({ type: 'varchar', name: 'page_name' })
   pageName: string;
+
+  /**
+   * (2026-12-05) Bo'lim ichidagi aralash tartib: `v:<videoId>` | `rules` | `ex:<exerciseId>`.
+   * null — standart: videolar → qoida kartalari → mashqlar. Ro'yxatda yo'q element shu standart bo'yicha oxiriga.
+   */
+  @Column({ type: 'jsonb', name: 'layout', nullable: true })
+  layout: string[] | null;
 }

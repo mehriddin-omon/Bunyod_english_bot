@@ -19,9 +19,9 @@ export interface ManguQuestion {
   type: ManguVocabType;
   /** Vocabulary (EN) id — javob tekshirish uchun */
   wordId: string;
-  /** Qo'rsatiladigan EN so'z (test · write · listen da ko'rinadi matn sifatida) */
+  /** Ko'rsatiladigan so'z: test · listen — EN, write — UZ (o'quvchi inglizchasini yozadi) */
   word: string;
-  /** To'g'ri javob (UZ tarjima) */
+  /** To'g'ri javob: test · listen — UZ tarjima, write — EN so'z */
   answer: string;
   /** test · listen uchun 4 variant (correct variant orasida) */
   options?: string[];
@@ -224,7 +224,8 @@ export class ManguGameService {
     if (q.type === 'write') {
       // Yozishda bo'sh belgilar / tinish belgilari / katta-kichik harf farqi yo'q.
       // Vergul bilan ajralgan tarjimalardan BIRI to'g'ri bo'lsa ham to'g'ri.
-      const parts = expected.split(/[,/;|]/).map(normalize).filter(Boolean);
+      // Bo'lish XOM javobdan: normalize vergulni olib tashlaydi (ilgari variantlar ajralmas edi)
+      const parts = (q.answer ?? '').split(/[,/;|]/).map(normalize).filter(Boolean);
       return parts.includes(v) || expected === v;
     }
     return v === expected;
@@ -251,14 +252,17 @@ export class ManguGameService {
     const types = m.types as ManguVocabType[];
     const out: ManguQuestion[] = picked.map((p, i) => {
       const type = types[Math.floor(Math.random() * types.length)];
+      // YOZISH (2026-12-05): o'zbekcha so'z beriladi, o'quvchi INGLIZCHASINI yozadi (lug'at mashqidagi kabi).
+      // Talaffuz va transkripsiya yuborilmaydi — javobni aytib qo'ymasin.
+      const write = type === 'write';
       const base: ManguQuestion = {
         idx: i,
         type,
         wordId: p.id,
-        word: p.word,
-        answer: p.uz,
-        voiceFileId: p.voiceFileId,
-        ipa: p.ipa,
+        word: write ? p.uz : p.word,
+        answer: write ? p.word : p.uz,
+        voiceFileId: write ? null : p.voiceFileId,
+        ipa: write ? null : p.ipa,
       };
       if (type === 'test' || type === 'listen') {
         base.options = this.buildOptions(p.uz, pool);
@@ -326,7 +330,7 @@ function normalize(s: string): string {
   return (s ?? '')
     .toLowerCase()
     .trim()
-    .replace(/[.,!?;:"'`]/g, '')
+    .replace(/[.,!?;:"'`’ʼ‘]/g, '')
     .replace(/\s+/g, ' ');
 }
 

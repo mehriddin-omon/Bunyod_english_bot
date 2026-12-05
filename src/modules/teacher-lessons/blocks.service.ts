@@ -357,7 +357,7 @@ export class BlocksService {
       ...videos.map((v) => ({ id: v.id, type: 'video', order: v.orderIndex, video: mapLessonVideo(v) })),
       ...speakings.map((s) => ({ id: s.id, type: 'speaking', order: s.orderIndex, speaking: mapSpeakingTask(s) })),
       ...writings.map((w) => ({ id: w.id, type: 'writing', order: w.orderIndex, writing: mapWritingTask(w) })),
-      ...grammar.map((g, i) => ({ id: g.id, type: 'grammar', grammarPage: g.pageName, exercises: grammarEx[i] })),
+      ...grammar.map((g, i) => ({ id: g.id, type: 'grammar', grammarPage: g.pageName, layout: g.layout ?? null, exercises: grammarEx[i] })),
       ...reading.map((r, i) => ({
         id: r.id,
         type: 'reading',
@@ -568,9 +568,24 @@ export class BlocksService {
     await this.lessonsSvc.verifyLesson(lessonId);
     const g = await this.grammarRepo.findOne({ where: { id: blockId, lessonId } });
     if (!g) throw new NotFoundException('Grammar blok topilmadi');
-    g.pageName = pageName;
+    // Bo'sh satr — qoida kartalari olib tashlandi (faqat mashqlar / videolar qoladi)
+    g.pageName = (pageName ?? '').trim();
     const saved = await this.grammarRepo.save(g);
-    return { id: saved.id, type: 'grammar', grammarPage: saved.pageName };
+    LESSON_BLOCKS_CACHE.delete(lessonId); // o'quvchi keshi darhol yangilansin
+    return { id: saved.id, type: 'grammar', grammarPage: saved.pageName, layout: saved.layout ?? null };
+  }
+
+  async updateGrammarLayout(lessonId: string, blockId: string, layout: string[]) {
+    await this.lessonsSvc.verifyLesson(lessonId);
+    const g = await this.grammarRepo.findOne({ where: { id: blockId, lessonId } });
+    if (!g) throw new NotFoundException('Grammar blok topilmadi');
+    if (!Array.isArray(layout) || layout.length > 500) throw new BadRequestException("Tartib noto'g'ri");
+    const ok = /^(rules|v:[0-9a-f-]{36}|ex:[0-9a-f-]{36})$/i;
+    const clean = [...new Set(layout.filter((t) => typeof t === 'string' && ok.test(t)))];
+    g.layout = clean.length ? clean : null;
+    await this.grammarRepo.save(g);
+    LESSON_BLOCKS_CACHE.delete(lessonId);
+    return { id: g.id, layout: g.layout };
   }
 
   // ─── Reading ──────────────────────────────────────────────────

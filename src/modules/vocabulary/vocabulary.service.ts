@@ -16,6 +16,7 @@ import { XpService } from '../gamification/xp.service';
 import { LessonScoreService } from 'src/common/services/lesson-score.service';
 import { LessonGatingService } from 'src/common/services/lesson-gating.service';
 import { LEARN_RULES } from './vocabulary-learn.service';
+import { PartOfSpeech } from 'src/common/utils/enum';
 
 // ── SRS constants ─────────────────────────────────────────────────────────────
 const OVERDUE_MS              = 14 * 86_400_000;
@@ -325,10 +326,20 @@ export class VocabularyService {
    *
    * Hammasi bitta tranzaksiyada: xato bo'lsa hech narsa o'zgarmaydi.
    */
-  async replaceLessonVocabulary(lessonId: string, items: { word: string; ipa?: string; translation: string }[]) {
+  async replaceLessonVocabulary(
+    lessonId: string,
+    items: { word: string; ipa?: string; translation: string; pos?: PartOfSpeech; exampleEn?: string; exampleUz?: string }[],
+  ) {
     const seen = new Set<string>();
     const words = items
-      .map((i) => ({ word: i.word.trim(), ipa: i.ipa?.trim() || null, translation: i.translation.trim() }))
+      .map((i) => ({
+        word: i.word.trim(),
+        ipa: i.ipa?.trim() || null,
+        translation: i.translation.trim(),
+        pos: i.pos ?? null,
+        exampleEn: i.exampleEn?.trim() || null,
+        exampleUz: i.exampleUz?.trim() || null,
+      }))
       .filter((i) => i.word && i.translation)
       .filter((i) => {
         const key = i.word.toLowerCase();
@@ -367,7 +378,7 @@ export class VocabularyService {
       const wordRepo = m.getRepository(Vocabulary);
       const en = await wordRepo.save(
         words.map((w, i) =>
-          wordRepo.create({ word: w.word, lang: 'en', ipa: w.ipa, pos: null, lessonId, setNo: newSet, orderIndex: i + 1 }),
+          wordRepo.create({ word: w.word, lang: 'en', ipa: w.ipa, pos: w.pos, lessonId, setNo: newSet, orderIndex: i + 1 }),
         ),
       );
       // Har bir ma'no — alohida o'zbekcha so'z va alohida juftlik (relation). Inglizcha so'z bitta qoladi.
@@ -380,11 +391,20 @@ export class VocabularyService {
         ),
       );
       const pairRepo = m.getRepository(VocabularyRelation);
-      await pairRepo.save(
+      const pairs = await pairRepo.save(
         flat.map((f, j) =>
           pairRepo.create({ vocabularyId: en[f.enIndex].id, translationId: uz[j].id, attempts: 0, wrongAttempts: 0, difficulty: 0 }),
         ),
       );
+      // Misol gap (Excel importidan) — so'zning har bir ma'no juftligiga
+      const exampleRepo = m.getRepository(VocabularyExample);
+      const examples = flat.flatMap((f, j) => {
+        const w = words[f.enIndex];
+        return w.exampleEn
+          ? [exampleRepo.create({ pairId: pairs[j].id, englishText: w.exampleEn, uzbekText: w.exampleUz, highlightWord: null, orderIndex: 0 })]
+          : [];
+      });
+      if (examples.length) await exampleRepo.save(examples);
       return { oldSet, newSet, pinnedStudents: pinned.length, created: flat.length, enWords: en };
     });
 
@@ -1479,7 +1499,7 @@ export class VocabularyService {
 
   /**
    * Talaffuzi yo'q, eski Google TTS bilan yaratilgan (`/uploads/tts/` dan boshqa) YOKI joriy «Lug'at ovozi»dan
-   * boshqa ovozda yaratilgan inglizcha so'zlar qayta ovozlashtiriladi. `lessonId` berilsa — faqat shu dars so'zlari.
+   * boshqa ovozda yoki boshqa modelda (masalan eski flash) yaratilgan inglizcha so'zlar qayta ovozlashtiriladi. `lessonId` berilsa — faqat shu dars so'zlari.
    * Bir xil so'z keshdan olinadi — kredit qayta sarflanmaydi.
    */
   async regenerateMissingTts(lessonId?: string): Promise<{ total: number; success: number; failed: number }> {
@@ -1488,8 +1508,9 @@ export class VocabularyService {
       .where('w.lang = :lang', { lang: 'en' })
       .andWhere(
         `(w.voiceFileId IS NULL OR w.voiceFileId NOT LIKE '/uploads/tts/%'
-          OR NOT EXISTS (SELECT 1 FROM tts_audio ta WHERE ta.url = w.voiceFileId AND ta.voice_id = :voiceId))`,
-        { voiceId: await this.ttsService.voiceFor('vocabulary') },
+          OR NOT EXISTS (SELECT 1 FROM tts_audio ta WHERE ta.url = w.voiceFileId AND ta.voice_id = :voiceId
+                          AND ta.model_id = :modelId))`,
+        { voiceId: await this.ttsService.voiceFor('vocabulary'), modelId: this.ttsService.modelId },
       );
     if (lessonId) qb.andWhere('w.lessonId = :lessonId', { lessonId });
     const words = await qb.getMany();

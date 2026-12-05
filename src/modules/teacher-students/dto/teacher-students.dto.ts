@@ -1,4 +1,4 @@
-import { IsBoolean, IsEnum, IsNotEmpty, IsOptional, IsString, Matches, MinLength } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsNotEmpty, IsOptional, IsString, Matches, MinLength } from 'class-validator';
 import { CefrLevel } from 'src/common/utils/enum';
 
 /** POST /teacher/students — o'qituvchi yangi o'quvchi qo'shadi */
@@ -75,4 +75,10 @@ export class ResetStudentPasswordDto {
   @IsString()
   @MinLength(8, { message: "Parol kamida 8 ta belgidan iborat bo'lishi kerak" })
   password: string;
+}
+
+/** PATCH /teacher/students/:id/status — o'quvchi statusi (dars ochilishi) */
+export class SetStudentStatusDto {
+  @IsIn(['guest', 'group', 'free', 'independent'], { message: "Status noto'g'ri" })
+  mode: 'guest' | 'group' | 'free' | 'independent';
 }

@@ -12,12 +12,14 @@ import {
   RosterGuestFilter,
   RosterSortKey,
   RosterSortOrder,
+  RosterStatusFilter,
   TeacherStudentsService,
 } from './teacher-students.service';
 import {
   CreateStudentDto,
   ResetStudentPasswordDto,
   SetStudentAccessDto,
+  SetStudentStatusDto,
   UpdateStudentDto,
 } from './dto/teacher-students.dto';
 
@@ -73,6 +75,7 @@ export class TeacherStudentsController {
     @Query('access') access?: RosterAccessFilter,
     @Query('added') added?: RosterAddedFilter,
     @Query('guests') guests?: RosterGuestFilter,
+    @Query('status') status?: RosterStatusFilter,
     @Query('sort') sort?: RosterSortKey,
     @Query('order') order?: RosterSortOrder,
   ) {
@@ -83,6 +86,7 @@ export class TeacherStudentsController {
       access,
       added,
       guests,
+      status,
       sort,
       order,
     });
@@ -116,6 +120,23 @@ export class TeacherStudentsController {
   @Patch(':id/access')
   async setAccess(@Param('id') id: string, @Body() dto: SetStudentAccessDto) {
     return this.service.setAccess(id, dto);
+  }
+
+  /**
+   * O'quvchi statusi (dars ochilishi): guest (Mehmon) · group (Guruhli) · free (Erkin) · independent (Mustaqil).
+   * Guruhdagi o'quvchini Mehmon qilib bo'lmaydi.
+   */
+  @Patch(':id/status')
+  @Roles(Role.teacher, Role.admin)
+  async setStatus(@Param('id') id: string, @Body() dto: SetStudentStatusDto) {
+    return this.service.setStatus(id, dto.mode);
+  }
+
+  /** Guruhli o'quvchiga guruh chegarasidan keyingi bitta darsni qo'shimcha ochish */
+  @Post(':id/unlock-next')
+  @Roles(Role.teacher, Role.admin)
+  async unlockNext(@Param('id') id: string) {
+    return this.service.unlockNext(id);
   }
 
   /** Parolni tiklash — o'qituvchi yangi parol o'rnatadi */

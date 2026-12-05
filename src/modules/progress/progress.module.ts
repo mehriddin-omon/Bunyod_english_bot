@@ -12,12 +12,15 @@ import { UserVocabularyProgress } from 'src/common/core/entitys/user-vocabulary-
 import { LessonGatingModule } from 'src/common/services/lesson-gating.module';
 import { GamificationModule } from '../gamification/gamification.module';
 import { LessonScoreModule } from 'src/common/services/lesson-score.module';
+import { LessonsModule } from '../lessons/lessons.module';
 
 @Module({
   imports: [
     GuardModule,
     LessonScoreModule,
     LessonGatingModule,
+    // LessonsModule — darsni yakunlashda bo'limlar 85% sharti (getLesson bilan bir qoida)
+    LessonsModule,
     // GamificationModule — dars XP si uchun (XpService)
     GamificationModule,
     TypeOrmModule.forFeature([

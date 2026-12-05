@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, ForbiddenException, ConflictException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { LessonProgress } from 'src/common/core/entitys/lesson-progress.entity';
@@ -13,6 +13,10 @@ import { CompleteLessonDto, UpsertProgressDto } from './dto/progress.dto';
 import { LessonGatingService } from 'src/common/services/lesson-gating.service';
 import { XpService } from '../gamification/xp.service';
 import { LessonScoreService } from 'src/common/services/lesson-score.service';
+import { LessonsService } from '../lessons/lessons.service';
+
+/** Dars yakunlanmadi: ishlangan bo'lim 85% ga yetmagan (2026-12-05) */
+export const SECTIONS_NOT_PASSED_CODE = 'SECTIONS_NOT_PASSED';
 
 @Injectable()
 export class ProgressService {
@@ -42,7 +46,27 @@ export class ProgressService {
     private readonly xpService: XpService,
 
     private readonly lessonScore: LessonScoreService,
+
+    private readonly lessonsService: LessonsService,
   ) {}
+
+  /**
+   * 85% SHARTI serverda ham (2026-12-05): ilova «hammasi tugadi» desa ham, ishlangan bo'lim server hisobida
+   * (`getLesson` → `sections[]`, o'sha qoida) 85% ga yetmagan bo'lsa dars yakunlanmaydi — 409 + `SECTIONS_NOT_PASSED`.
+   * Faqat ISHLANGAN va o'tmagan bo'lim (`note` bor) to'sadi: server hali bilmagan (oflayn, qurilma keshidagi) bo'lim
+   * ilova hisobiga qoldiriladi. Speaking va Writing bo'limlar ro'yxatida yo'q — teacher bahosi kutilmaydi.
+   */
+  private async assertSectionsPassed(userId: string, lessonId: string): Promise<void> {
+    const detail = await this.lessonsService.getLesson(lessonId, userId);
+    const failed = (detail.sections as { label: string; completed: boolean; note?: string }[]).filter(
+      (s) => !s.completed && !!s.note,
+    );
+    if (!failed.length) return;
+    throw new ConflictException({
+      message: `Bo'lim hali 85% ga yetmagan: ${failed.map((s) => s.label).join(', ')}`,
+      code: SECTIONS_NOT_PASSED_CODE,
+    });
+  }
 
   /**
    * Talaba shu darsga (ketma-ketlik + guruh chegarasi bo'yicha) kira olishini tekshiradi.
@@ -95,6 +119,7 @@ export class ProgressService {
 
     const existing = await this.progressRepo.findOne({ where: { userId, lessonId } });
     const alreadyCompleted = existing?.status === LessonProgressStatus.completed;
+    if (!alreadyCompleted) await this.assertSectionsPassed(userId, lessonId);
     // Ball backend'da hisoblanadi (utils/lesson-score.ts); ilova yuborgani — faqat hech narsa
     // ishlanmagan darsda (masalan faqat lug'at)
     const score = alreadyCompleted ? null : await this.lessonScore.compute(userId, lessonId, existing);

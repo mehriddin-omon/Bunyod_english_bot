@@ -1,12 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { TtsAudio, TtsWordMark } from '../../common/core/entitys/tts-audio.entity';
 import { Role } from '../../common/utils/enum';
-import { ElevenAlignment, ElevenLabsClient } from './elevenlabs.client';
+import { ElevenAlignment, ElevenLabsClient, TTS_LEGACY_MODEL, TTS_PROFILE_TAG } from './elevenlabs.client';
 import { TtsSection, TtsVoicesService } from './tts-voices.service';
 
 /** Bitta so'rovdagi matnning eng ko'p uzunligi (reading gapi sig'adi) */
@@ -26,7 +26,11 @@ export interface TtsLookup {
 /**
  * TALAFFUZ — YAGONA joy (2026-11, ElevenLabs). Google TTS ham, qurilma TTS'i ham ishlatilmaydi.
  *
- * - Matn normallashtiriladi (boshi/oxiri, ketma-ket bo'shliqlar), kalit = sha256(ovoz | model | matn).
+ * - Matn normallashtiriladi (boshi/oxiri, ketma-ket bo'shliqlar), kalit = sha256(ovoz | model | profil | matn)
+ *   (`hashOf`; eski flash fayllari — profilsiz `ovoz | model | matn`). Model va sozlamalar — `elevenlabs.client.ts` profili.
+ * - Lug'at (`section = 'vocabulary'`): yakka so'z / qisqa ibora ElevenLabs'ga «Think.» shaklida yuboriladi (`spokenForm`),
+ *   bazadagi matn va so'rov URL'i o'zgarmaydi.
+ * - Yangi profildagi fayl hali yo'q bo'lsa o'quvchiga eski (flash) fayl beriladi (`lookup` zaxirasi).
  * - Ovoz: `section` berilsa — teacher «AI» sahifasida tanlagan bo'lim ovozi (`tts_section_voices`),
  *   aks holda (yoki tanlanmagan bo'lsa) — `ELEVENLABS_VOICE_ID`.
  * - Bor bo'lsa — tayyor fayl (kredit sarflanmaydi). Yo'q bo'lsa — faqat ruxsati borlar uchun yaratiladi:
@@ -50,6 +54,11 @@ export class TtsService {
     return (text ?? '').replace(/\s+/g, ' ').trim();
   }
 
+  /** Joriy model (`ELEVENLABS_MODEL_ID`, standart multilingual_v2) */
+  get modelId(): string {
+    return this.eleven.modelId;
+  }
+
   get enabled(): boolean {
     return this.eleven.hasKey;
   }
@@ -63,8 +72,32 @@ export class TtsService {
     return this.eleven.voiceId;
   }
 
-  private hashOf(text: string, voiceId: string): string {
-    return createHash('sha256').update(`${voiceId}|${this.eleven.modelId}|${text}`).digest('hex');
+  /** Lug'at bo'limi — so'z shakli («Think.») bilan yuboriladi */
+  private static isWordSection(section?: TtsSection | null): boolean {
+    return section === 'vocabulary';
+  }
+
+  /**
+   * Kesh kaliti. Eski flash modeli — 2026-12-05 gacha bo'lgan format (shu fayllar zaxira bo'lib o'qiladi),
+   * boshqa model — profil versiyasi (`TTS_PROFILE_TAG`) va lug'at belgisi (`:w`) bilan.
+   */
+  private hashOf(text: string, voiceId: string, opts: { word?: boolean; model?: string } = {}): string {
+    const model = opts.model ?? this.eleven.modelId;
+    const key =
+      model === TTS_LEGACY_MODEL
+        ? `${voiceId}|${model}|${text}`
+        : `${voiceId}|${model}|${TTS_PROFILE_TAG}${opts.word ? ':w' : ''}|${text}`;
+    return createHash('sha256').update(key).digest('hex');
+  }
+
+  /**
+   * ElevenLabs'ga yuboriladigan shakl: yakka so'z yoki qisqa ibora (≤ 3 so'z), oxirida tinish belgisi bo'lmasa —
+   * bosh harf + nuqta («think» → «Think.»). Yalang'och so'zni model bo'lak deb o'qib, xunuk chiqaradi.
+   */
+  static spokenForm(text: string): string {
+    const t = TtsService.normalize(text);
+    if (!t || t.split(' ').length > 3 || /[.!?…;:]$/.test(t) || !/[A-Za-z]/.test(t)) return t;
+    return `${t.charAt(0).toUpperCase()}${t.slice(1)}.`;
   }
 
   private studentsMayGenerate(): boolean {
@@ -85,7 +118,7 @@ export class TtsService {
     if (!t || !this.enabled) return null;
     const voiceId = await this.voiceFor(section);
     if (!voiceId) return null;
-    return this.repo.findOne({ where: { textHash: this.hashOf(t, voiceId) } });
+    return this.repo.findOne({ where: { textHash: this.hashOf(t, voiceId, { word: TtsService.isWordSection(section) }) } });
   }
 
   /** GET /tts — ilova va veb shu yerdan oladi (`section` — bo'lim ovozi, ixtiyoriy) */
@@ -101,37 +134,62 @@ export class TtsService {
     const voiceId = this.enabled ? await this.voiceFor(section) : '';
     if (!voiceId) return { url: null, words: null, status: 'disabled' };
 
-    const existing = await this.repo.findOne({ where: { textHash: this.hashOf(text, voiceId) } });
+    const word = TtsService.isWordSection(section);
+    const existing = await this.repo.findOne({ where: { textHash: this.hashOf(text, voiceId, { word }) } });
     if (existing) return { url: existing.url, words: existing.words, status: 'ready' };
 
     const isGenerator = GENERATOR_ROLES.has(user.role) && !peek;
     if (!isGenerator) {
-      // Bo'lim ovozi almashtirilgan, lekin bu matn yangi ovozda hali yaratilmagan — o'quvchi ovozsiz
-      // qolmasin: zaxira ovozdagi tayyor fayl beriladi (teacher «Talaffuzni yaratish» bilan yangilaydi)
-      const fallbackVoice = this.eleven.voiceId;
-      if (section && fallbackVoice && fallbackVoice !== voiceId) {
-        const old = await this.repo.findOne({ where: { textHash: this.hashOf(text, fallbackVoice) } });
-        if (old) return { url: old.url, words: old.words, status: 'ready' };
-      }
+      // Bo'lim ovozi yoki model/profil almashtirilgan, lekin bu matn yangisida hali yaratilmagan — o'quvchi ovozsiz
+      // qolmasin: eski tayyor fayl beriladi (teacher «Talaffuzni yaratish» / «Audioni yaratish» bilan yangilaydi)
+      const old = await this.findFallback(text, voiceId, word);
+      if (old) return { url: old.url, words: old.words, status: 'ready' };
       if (peek || !this.studentsMayGenerate()) return { url: null, words: null, status: 'not_generated' };
       const used = await this.usedToday(user.sub);
       if (used + text.length > this.studentDailyChars()) return { url: null, words: null, status: 'limit' };
     }
 
-    const row = await this.ensure(text, user.sub, voiceId);
+    const row = await this.ensure(text, user.sub, voiceId, section);
     return row
       ? { url: row.url, words: row.words, status: 'ready' }
       : { url: null, words: null, status: 'error' };
   }
 
   /**
-   * Bor bo'lsa qaytaradi, yo'q bo'lsa yaratadi (ruxsat tekshirilmaydi — chaqiruvchi tekshiradi).
-   * `voiceId` berilmasa — zaxira `ELEVENLABS_VOICE_ID`.
+   * Zaxira fayl (tartib bilan): zaxira ovoz joriy profilda → shu ovoz eski flash'da → zaxira ovoz eski flash'da.
+   * Eski flash kaliti faqat joriy model flash bo'lmaganda tekshiriladi.
    */
-  async ensure(rawText: string, createdBy: string | null = null, voiceId: string = this.eleven.voiceId): Promise<TtsAudio | null> {
+  private async findFallback(text: string, voiceId: string, word: boolean): Promise<TtsAudio | null> {
+    const fallbackVoice = this.eleven.voiceId;
+    const hashes: string[] = [];
+    if (fallbackVoice && fallbackVoice !== voiceId) hashes.push(this.hashOf(text, fallbackVoice, { word }));
+    if (this.eleven.modelId !== TTS_LEGACY_MODEL) {
+      hashes.push(this.hashOf(text, voiceId, { model: TTS_LEGACY_MODEL }));
+      if (fallbackVoice && fallbackVoice !== voiceId) hashes.push(this.hashOf(text, fallbackVoice, { model: TTS_LEGACY_MODEL }));
+    }
+    if (!hashes.length) return null;
+    const rows = await this.repo.find({ where: { textHash: In(hashes) } });
+    for (const h of hashes) {
+      const hit = rows.find((r) => r.textHash === h);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  /**
+   * Bor bo'lsa qaytaradi, yo'q bo'lsa yaratadi (ruxsat tekshirilmaydi — chaqiruvchi tekshiradi).
+   * `voiceId` berilmasa — zaxira `ELEVENLABS_VOICE_ID`. `section = 'vocabulary'` — so'z shakli («Think.»).
+   */
+  async ensure(
+    rawText: string,
+    createdBy: string | null = null,
+    voiceId: string = this.eleven.voiceId,
+    section?: TtsSection | null,
+  ): Promise<TtsAudio | null> {
     const text = TtsService.normalize(rawText);
     if (!this.valid(text) || !this.enabled || !voiceId) return null;
-    const hash = this.hashOf(text, voiceId);
+    const word = TtsService.isWordSection(section);
+    const hash = this.hashOf(text, voiceId, { word });
 
     const pending = this.inFlight.get(hash);
     if (pending) return pending;
@@ -140,7 +198,8 @@ export class TtsService {
       const existing = await this.repo.findOne({ where: { textHash: hash } });
       if (existing) return existing;
       try {
-        const speech = await this.eleven.speak(text, voiceId);
+        const spoken = word ? TtsService.spokenForm(text) : text;
+        const speech = await this.eleven.speak(spoken, voiceId);
         fs.mkdirSync(this.dir, { recursive: true });
         fs.writeFileSync(path.join(this.dir, `${hash}.mp3`), speech.audio);
         const row = this.repo.create({
@@ -150,7 +209,7 @@ export class TtsService {
           modelId: this.eleven.modelId,
           url: `/uploads/tts/${hash}.mp3`,
           chars: text.length,
-          words: wordMarks(text, speech.alignment),
+          words: wordMarks(spoken, speech.alignment),
           createdBy,
         });
         return await this.repo.save(row);
@@ -169,7 +228,7 @@ export class TtsService {
   async generate(text: string, section?: TtsSection | null): Promise<string | null> {
     try {
       const voiceId = await this.voiceFor(section);
-      return (await this.ensure(text, null, voiceId))?.url ?? null;
+      return (await this.ensure(text, null, voiceId, section))?.url ?? null;
     } catch (err) {
       this.logger.warn(`TTS generate xato: ${(err as Error).message}`);
       return null;
@@ -187,7 +246,7 @@ export class TtsService {
     let ready = 0;
     let failed = 0;
     for (const t of unique) {
-      if (await this.ensure(t, createdBy, voiceId)) ready++;
+      if (await this.ensure(t, createdBy, voiceId, section)) ready++;
       else failed++;
     }
     return { total: unique.length, ready, failed };
@@ -207,6 +266,7 @@ export class TtsService {
   ): Promise<{ total: number; ready: number; failed: number; created: number; chars: number }> {
     const unique = [...new Set(texts.map((t) => TtsService.normalize(t)).filter((t) => this.valid(t)))];
     const voiceId = await this.voiceFor(section);
+    const word = TtsService.isWordSection(section);
     let ready = 0;
     let failed = 0;
     let created = 0;
@@ -215,12 +275,12 @@ export class TtsService {
     const worker = async () => {
       while (next < unique.length) {
         const t = unique[next++];
-        let had = await this.repo.findOne({ where: { textHash: this.hashOf(t, voiceId) } });
+        let had = await this.repo.findOne({ where: { textHash: this.hashOf(t, voiceId, { word }) } });
         if (had && force) {
           await this.dropCached(had);
           had = null;
         }
-        const row = had ?? (await this.ensure(t, createdBy, voiceId));
+        const row = had ?? (await this.ensure(t, createdBy, voiceId, section));
         if (row) {
           ready++;
           if (!had) {

@@ -392,9 +392,15 @@ export class GroupPanelsService {
       ),
 
       this.ds.query(
-        `SELECT user_id, is_free AS "isFree", is_independent AS "isIndependent",
-                manual_unlock_ceiling AS "manualUnlockCeiling"
-           FROM group_member_settings WHERE group_id = $1`,
+        // Status endi o'quvchining o'zida (`users.access_mode`, 2026-12-04)
+        `SELECT gm.user_id, u.access_mode AS "accessMode",
+                (u.access_mode IN ('free', 'independent')) AS "isFree",
+                (u.access_mode = 'independent') AS "isIndependent",
+                s.manual_unlock_ceiling AS "manualUnlockCeiling"
+           FROM group_members gm
+           JOIN users u ON u.id = gm.user_id
+           LEFT JOIN group_member_settings s ON s.group_id = gm.group_id AND s.user_id = gm.user_id
+          WHERE gm.group_id = $1`,
         [groupId],
       ),
     ]);
@@ -476,6 +482,7 @@ export class GroupPanelsService {
         avgDailyMinutes: num(d.avg_min),
         activeDays: num(d.active_days),
 
+        accessMode: set.accessMode ?? 'guest',
         isFree: set.isFree ?? false,
         isIndependent: set.isIndependent ?? false,
         manualUnlockCeiling: set.manualUnlockCeiling ?? null,

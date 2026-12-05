@@ -1,7 +1,7 @@
 import { Body, Controller, HttpCode, Post, Req, UseGuards } from '@nestjs/common';
 import { Public } from 'src/common/decorators/jwt-public.decorator';
 import { GuardService } from 'src/common/guard/jwt/jwt-auth.guard';
-import { TelegramPollDto } from './dto/telegram-auth.dto';
+import { TelegramPollDto, TelegramResetPasswordDto } from './dto/telegram-auth.dto';
 import { TelegramAuthService } from './telegram-auth.service';
 
 function clientIp(req: any): string {
@@ -36,5 +36,17 @@ export class TelegramAuthController {
   @HttpCode(200)
   poll(@Body() dto: TelegramPollDto) {
     return this.service.poll(dto.requestId, dto.pollSecret);
+  }
+
+  /**
+   * PAROLNI TIKLASH (2026-12-04): `start` bilan ochilgan so'rov; ilova `poll` o'rniga shuni so'raydi.
+   * Bot tasdiqlagach o'sha akkauntga yangi parol qo'yiladi va tokenlar beriladi (joriy parol so'ralmaydi —
+   * Telegram akkauntiga egalik tasdiq hisoblanadi).
+   */
+  @Public()
+  @Post('reset-password')
+  @HttpCode(200)
+  resetPassword(@Body() dto: TelegramResetPasswordDto) {
+    return this.service.poll(dto.requestId, dto.pollSecret, dto.newPassword);
   }
 }

@@ -48,6 +48,16 @@ export class BlocksController {
     return this.svc.updateGrammarPage(lessonId, blockId, pageName);
   }
 
+  /** Grammatika bo'limidagi video / qoida kartalari / mashqlarning aralash tartibi */
+  @Put('blocks/:blockId/grammar-layout')
+  updateGrammarLayout(
+    @Param('lessonId') lessonId: string,
+    @Param('blockId') blockId: string,
+    @Body('layout') layout: string[],
+  ) {
+    return this.svc.updateGrammarLayout(lessonId, blockId, layout);
+  }
+
   // ─── Reading ──────────────────────────────────────────────────
 
   @Get('blocks/:blockId/reading')

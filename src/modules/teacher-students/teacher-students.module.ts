@@ -9,10 +9,13 @@ import { StudentProfile } from 'src/common/core/entitys/student-profile.entity';
 import { UserGamification } from 'src/common/core/entitys/gamification.entity';
 import { Assignment, AssignmentSubmission } from 'src/common/core/entitys/assignment.entity';
 import { Schedule } from 'src/common/core/entitys/schedule.entity';
+import { GroupMemberSettings } from 'src/common/core/entitys/group-member-settings.entity';
+import { LessonGatingModule } from 'src/common/services/lesson-gating.module';
 
 @Module({
   imports: [
     GuardModule,
+    LessonGatingModule,
     TypeOrmModule.forFeature([
       User,
       Group,
@@ -21,6 +24,7 @@ import { Schedule } from 'src/common/core/entitys/schedule.entity';
       Assignment,
       AssignmentSubmission,
       Schedule,
+      GroupMemberSettings,
     ]),
   ],
   controllers: [TeacherStudentsController],

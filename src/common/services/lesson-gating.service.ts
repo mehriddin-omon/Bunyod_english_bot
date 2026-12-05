@@ -15,16 +15,16 @@ import { requestMemo } from './request-memo';
 const LESSON_ORDER_TTL_MS = 5000;
 
 /**
- * MEHMON CHEGARASI: login/parolsiz («Boshlash» bilan ochilgan) akkauntga kursning
- * faqat BIRINCHI N ta darsi ochiq (global tartib: bo'lim raqami, keyin dars tartibi).
- * Qolganini ko'rish uchun akkauntni saqlash kerak (`POST /auth/upgrade`) — ID
- * o'zgarmaydi, saqlangan zahoti hamma dars ochiladi.
+ * MEHMON CHEGARASI: «Mehmon» statusidagi o'quvchiga (`users.access_mode = 'guest'` —
+ * har yangi ro'yxatdan o'tgan o'quvchi) kursning faqat BIRINCHI N ta darsi ochiq
+ * (global tartib: bo'lim raqami, keyin dars tartibi). Qolganini teacher statusni
+ * o'zgartirib ochadi (O'quvchilar → Status).
  */
 export const GUEST_LESSON_LIMIT = 3;
 /** Ilova shu kod bo'yicha «Akkauntni saqlang» ekranini ko'rsatadi */
 export const GUEST_LESSON_LIMIT_CODE = 'GUEST_LESSON_LIMIT';
-export const GUEST_LESSON_LIMIT_MESSAGE =
-  `Mehmon rejimida faqat dastlabki ${GUEST_LESSON_LIMIT} ta dars ochiq. Davom etish uchun akkauntingizni saqlang.`;
+/** O'quvchiga «mehmon» so'zi ko'rsatilmaydi (2026-12-04 qarori) */
+export const GUEST_LESSON_LIMIT_MESSAGE = "Bu dars hali yopiq. Ochish uchun o'qituvchingizga murojaat qiling.";
 
 /**
  * KETMA-KET QULF: hamma darslar yopiq turadi — talaba oldingi darsni TUGATMASA
@@ -34,17 +34,20 @@ export const LESSON_LOCKED_CODE = 'LESSON_LOCKED';
 export const LESSON_LOCKED_MESSAGE = "Oldingi darsni tugatmasdan bu darsga o'ta olmaysiz";
 
 /**
- * Talabaning guruhdagi KIRISH REJIMI (teacher → guruh → «Dars ochilishi»):
- *  - `restricted` (Cheklangan) — guruh chegarasi + ketma-ket qulf;
+ * O'QUVCHI STATUSI (`users.access_mode`, teacher → O'quvchilar → «Status»):
+ *  - `guest` (Mehmon)          — faqat dastlabki GUEST_LESSON_LIMIT ta dars, ketma-ket;
+ *  - `group` (Guruhli)         — guruh chegarasi + ketma-ket qulf;
  *  - `free` (Erkin)            — guruh chegarasi yo'q, ketma-ket qulf bor;
  *  - `independent` (Mustaqil)  — BARCHA darslar ochiq, oldingisini tugatmasa ham.
+ * Ketma-ket qulfda dars «tugagan» = har bo'limi 85% dan yuqori (lessons.service SECTION_PASS_PERCENT).
  */
-export type StudentAccessMode = 'restricted' | 'free' | 'independent';
+export type StudentAccessMode = 'guest' | 'group' | 'free' | 'independent';
+export const STUDENT_ACCESS_MODES: StudentAccessMode[] = ['guest', 'group', 'free', 'independent'];
 
-export function accessModeOf(s?: { isFree?: boolean | null; isIndependent?: boolean | null } | null): StudentAccessMode {
-  if (s?.isIndependent) return 'independent';
-  if (s?.isFree) return 'free';
-  return 'restricted';
+/** Eski guruh endpointlari (`restricted`) uchun moslik */
+export function normalizeAccessMode(v?: string | null): StudentAccessMode {
+  if (v === 'restricted') return 'group';
+  return (STUDENT_ACCESS_MODES as string[]).includes(v ?? '') ? (v as StudentAccessMode) : 'guest';
 }
 
 export interface EffectiveCeiling {
@@ -90,8 +93,8 @@ export class LessonGatingService {
    */
   async getGuestOpenLessonIds(userId?: string | null): Promise<Set<string> | null> {
     if (!userId) return null;
-    const user = await this.userRepo.findOne({ where: { id: userId }, select: { id: true, isGuest: true } });
-    if (!user?.isGuest) return null;
+    const user = await this.getStudentMode(userId);
+    if (!user || user.mode !== 'guest') return null;
     const order = await this.getPublishedLessonOrder();
     return new Set(order.slice(0, GUEST_LESSON_LIMIT).map((l) => l.id));
   }
@@ -116,8 +119,8 @@ export class LessonGatingService {
   }
 
   private async computeLockedLessonIds(userId: string): Promise<Set<string> | null> {
-    const user = await this.userRepo.findOne({ where: { id: userId }, select: { id: true, role: true } });
-    if (!user || user.role !== Role.student) return null;
+    const user = await this.getStudentMode(userId);
+    if (!user) return null;
 
     // Mustaqil talaba — hech qaysi dars ketma-ketlik bo'yicha yopilmaydi
     if (await this.isIndependent(userId)) return new Set();
@@ -147,8 +150,9 @@ export class LessonGatingService {
   }
 
   private async computeReachedLessonIds(userId: string): Promise<Set<string> | null> {
-    const user = await this.userRepo.findOne({ where: { id: userId }, select: { id: true, role: true, isGuest: true } });
-    if (!user || user.role !== Role.student) return null;
+    const mode = await this.getStudentMode(userId);
+    if (!mode) return null;
+    const guest = mode.mode === 'guest';
 
     const [order, completed, independent] = await Promise.all([
       this.getPublishedLessonOrder(),
@@ -157,12 +161,12 @@ export class LessonGatingService {
     ]);
     // Mustaqil talaba — barcha darslar yetib kelgan (mehmon chegarasi baribir)
     if (independent) {
-      return new Set((user.isGuest ? order.slice(0, GUEST_LESSON_LIMIT) : order).map((l) => l.id));
+      return new Set((guest ? order.slice(0, GUEST_LESSON_LIMIT) : order).map((l) => l.id));
     }
     const reached = new Set<string>();
     let currentTaken = false;
     for (let i = 0; i < order.length; i++) {
-      if (user.isGuest && i >= GUEST_LESSON_LIMIT) break;
+      if (guest && i >= GUEST_LESSON_LIMIT) break;
       const id = order[i].id;
       if (completed.has(id)) reached.add(id);
       else if (!currentTaken) {
@@ -224,8 +228,8 @@ export class LessonGatingService {
     const group = await this.findStudentGroup(userId);
     if (!group || !group.autoAdvanceEnabled) return firstOpenedAt();
 
-    const settings = await this.settingsRepo.findOne({ where: { groupId: group.id, userId } });
-    if (settings?.isFree || settings?.isIndependent) return firstOpenedAt();
+    const mode = await this.getStudentMode(userId);
+    if (mode && mode.mode !== 'group') return firstOpenedAt();
 
     // i-nchi (1 dan boshlab) bekor qilinmagan sessiya — `getGroupCeilingIndex`
     // bilan bir xil to'plam, faqat sanaga emas, tartibga qarab olinadi.
@@ -291,26 +295,23 @@ export class LessonGatingService {
   }
 
   /**
-   * Talaba joriy guruhida «Mustaqil» rejimdami (`group_member_settings.is_independent`).
-   * Guruhdan chiqarilgan bo'lsa eski sozlama hisobga olinmaydi.
+   * O'quvchi statusi (`users.access_mode`). Talaba bo'lmasa (teacher/admin) — null (cheklov yo'q).
+   * Bir so'rov ichida bir marta o'qiladi.
    */
-  async isIndependent(userId: string): Promise<boolean> {
-    return requestMemo(`gating:independent:${userId}`, () => this.loadIsIndependent(userId));
+  async getStudentMode(userId: string): Promise<{ mode: StudentAccessMode } | null> {
+    return requestMemo(`gating:mode:${userId}`, async () => {
+      const user = await this.userRepo.findOne({
+        where: { id: userId },
+        select: { id: true, role: true, accessMode: true },
+      });
+      if (!user || user.role !== Role.student) return null;
+      return { mode: normalizeAccessMode(user.accessMode) };
+    });
   }
 
-  private async loadIsIndependent(userId: string): Promise<boolean> {
-    // Talaba bir nechta guruhda bo'lishi mumkin — `findStudentGroup` ixtiyoriy BITTASINI qaytaradi,
-    // teacher esa rejimni boshqa guruh sahifasida qo'ygan bo'lishi mumkin. Shuning uchun HAR QANDAY
-    // joriy guruhidagi «Mustaqil» sozlama hisobga olinadi (guruhdan chiqarilgani — yo'q).
-    const rows: unknown[] = await this.settingsRepo.query(
-      `SELECT 1
-         FROM group_member_settings s
-         JOIN group_members gm ON gm.group_id = s.group_id AND gm.user_id = s.user_id
-        WHERE s.user_id = $1 AND s.is_independent = true
-        LIMIT 1`,
-      [userId],
-    );
-    return rows.length > 0;
+  /** Talaba «Mustaqil» statusidami */
+  async isIndependent(userId: string): Promise<boolean> {
+    return (await this.getStudentMode(userId))?.mode === 'independent';
   }
 
   async findStudentGroup(userId: string): Promise<Group | null> {
@@ -336,16 +337,17 @@ export class LessonGatingService {
   /**
    * Talaba uchun samarali (effective) chegara indeksini hisoblaydi.
    * - Guruhsiz talaba -> cheklanmagan (null).
-   * - "Erkin" (isFree) yoki "Mustaqil" (isIndependent) talaba -> cheklanmagan (null).
+   * - Faqat «Guruhli» statusda guruh chegarasi bor; Mehmon/Erkin/Mustaqil -> null
+   *   (mehmon chegarasi alohida — getGuestOpenLessonIds).
    * - Aks holda -> max(guruh chegarasi, talabaga berilgan individual ustama).
    */
   async computeEffectiveCeiling(userId: string): Promise<EffectiveCeiling> {
     const group = await this.findStudentGroup(userId);
     if (!group) return { ceilingIndex: null, groupId: null };
 
+    const mode = await this.getStudentMode(userId);
+    if (!mode || mode.mode !== 'group') return { ceilingIndex: null, groupId: group.id };
     const settings = await this.settingsRepo.findOne({ where: { groupId: group.id, userId } });
-    if (settings?.isFree || settings?.isIndependent) return { ceilingIndex: null, groupId: group.id };
-    if (await this.isIndependent(userId)) return { ceilingIndex: null, groupId: group.id };
 
     const groupCeiling = await this.getGroupCeilingIndex(group);
     const effectiveCeiling = Math.max(groupCeiling, settings?.manualUnlockCeiling ?? -Infinity);

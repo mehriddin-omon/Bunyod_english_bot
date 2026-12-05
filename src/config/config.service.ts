@@ -6,8 +6,6 @@ export type ConfigType = {
   APP_PORT: number;
   DB_URL: string;
   NODE_ENV: string;
-  TELEGRAM_BOT_DEMO_TOKEN: string;
-  TELEGRAM_BOT_PROD_TOKEN: string;
   JWT_ACCESS_SECRET: string;
   JWT_ACCESS_TIME: number;
   JWT_REFRESH_SECRET: string;
@@ -18,8 +16,6 @@ const requiredVariables = [
   'APP_PORT',
   'DB_URL',
   'NODE_ENV',
-  'TELEGRAM_BOT_DEMO_TOKEN',
-  'TELEGRAM_BOT_PROD_TOKEN',
   'JWT_ACCESS_SECRET',
   'JWT_ACCESS_TIME',
   'JWT_REFRESH_SECRET',
@@ -42,9 +38,6 @@ export const config: ConfigType = {
   APP_PORT: Number(process.env.APP_PORT),
   DB_URL: String(process.env.DB_URL),
   NODE_ENV: String(process.env.NODE_ENV),
-  
-  TELEGRAM_BOT_DEMO_TOKEN: String(process.env.TELEGRAM_BOT_DEMO_TOKEN),
-  TELEGRAM_BOT_PROD_TOKEN: String(process.env.TELEGRAM_BOT_PROD_TOKEN),
 
   JWT_ACCESS_SECRET: String(process.env.JWT_ACCESS_SECRET),
   JWT_ACCESS_TIME: Number(process.env.JWT_ACCESS_TIME),

@@ -83,6 +83,21 @@ class ReplaceVocabularyWordDto {
   @IsString()
   @MaxLength(300)
   translation: string;
+
+  @IsOptional()
+  @IsEnum(PartOfSpeech)
+  pos?: PartOfSpeech;
+
+  /** Inglizcha misol gap (Excel importidan) */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  exampleEn?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  exampleUz?: string;
 }
 
 /** Darsning lug'atini yangi to'plam bilan almashtirish (eski so'zlar o'chmaydi) */

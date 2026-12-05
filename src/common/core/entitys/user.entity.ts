@@ -57,6 +57,17 @@ export class User extends BaseEntity {
   @Column({ type: 'boolean', name: 'is_guest', default: false })
   isGuest: boolean;
 
+  /**
+   * O'QUVCHI STATUSI (2026-12-04, teacher → O'quvchilar → «Status»):
+   *  - `guest` (Mehmon)       — faqat dastlabki 3 ta dars (har yangi ro'yxatdan o'tgan o'quvchi);
+   *  - `group` (Guruhli)      — guruh chegarasigacha, ketma-ket;
+   *  - `free` (Erkin)         — guruh chegarasisiz, ketma-ket;
+   *  - `independent` (Mustaqil) — barcha darslar ochiq.
+   * `is_guest` (parolsiz akkaunt) bilan adashtirilmasin — u faqat akkaunt turi.
+   */
+  @Column({ type: 'varchar', length: 16, name: 'access_mode', default: 'guest' })
+  accessMode: 'guest' | 'group' | 'free' | 'independent';
+
   /** Guruh chati qoidalarini qabul qilgan vaqt (Google Play UGC talabi, 2026-11) */
   @Column({ type: 'timestamptz', name: 'chat_rules_accepted_at', nullable: true })
   chatRulesAcceptedAt: Date | null;

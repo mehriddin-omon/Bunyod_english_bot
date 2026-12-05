@@ -1,4 +1,4 @@
-import { ElevenLabsClient } from './elevenlabs.client';
+import { ElevenLabsClient, TTS_DEFAULT_MODEL, TTS_LEGACY_MODEL, TTS_VOICE_SETTINGS } from './elevenlabs.client';
 
 describe('ElevenLabsClient.keyFor', () => {
   const saved = { ...process.env };
@@ -22,5 +22,31 @@ describe('ElevenLabsClient.keyFor', () => {
     const c = new ElevenLabsClient();
     expect(c.apiKey).toBe('teacher');
     expect(c.keyFor('student')).toBe('student');
+  });
+});
+
+describe('ElevenLabsClient profil', () => {
+  const saved = { ...process.env };
+  afterEach(() => {
+    process.env = { ...saved };
+  });
+
+  it('standart — multilingual_v2 + sozlamalar + language_code en', () => {
+    delete process.env.ELEVENLABS_MODEL_ID;
+    const c = new ElevenLabsClient();
+    expect(c.modelId).toBe(TTS_DEFAULT_MODEL);
+    expect(c.requestBody('Think.')).toEqual({
+      text: 'Think.',
+      model_id: 'eleven_multilingual_v2',
+      language_code: 'en',
+      voice_settings: TTS_VOICE_SETTINGS,
+    });
+  });
+
+  it('eski flash rejimi — sozlamasiz (avvalgidek)', () => {
+    process.env.ELEVENLABS_MODEL_ID = TTS_LEGACY_MODEL;
+    const c = new ElevenLabsClient();
+    expect(c.legacyMode).toBe(true);
+    expect(c.requestBody('think')).toEqual({ text: 'think', model_id: TTS_LEGACY_MODEL, language_code: 'en' });
   });
 });

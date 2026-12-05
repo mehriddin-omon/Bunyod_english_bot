@@ -14,12 +14,19 @@ export class RegisterDto {
   @IsString()
   firstName: string;
 
+  /** Ilovadagi ro'yxatdan o'tish formasida yo'q (2026-12-04) — ixtiyoriy */
+  @IsOptional()
   @IsString()
-  lastName: string;
+  lastName?: string;
 
   @IsString()
   @Matches(/^\+998\d{9}$/, { message: 'Telefon raqam +998XXXXXXXXX formatda bolishi kerak' })
   phoneNumber: string;
+
+  /** Tug'ilgan sana, YYYY-MM-DD (student_profiles.birth_date) */
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "Tug'ilgan sana YYYY-MM-DD formatda bo'lishi kerak" })
+  birthDate?: string;
 
   @IsString()
   @Matches(/^[a-zA-Z0-9_]{4,20}$/, { message: 'Login 4-20 ta lotin harfi, raqam yoki _ bolishi kerak' })

@@ -8,6 +8,24 @@ export interface ElevenAlignment {
   character_end_times_seconds: number[];
 }
 
+/**
+ * TALAFFUZ PROFILI (2026-12-05) — hamma bo'lim uchun YAGONA sozlama. Ovoz bu yerda YO'Q: u teacher «AI» sahifasidagi
+ * bo'lim ovozidan (`tts_section_voices`), bo'lmasa `ELEVENLABS_VOICE_ID` dan olinadi.
+ * Sozlama o'zgartirilsa `TTS_PROFILE_TAG` ham o'zgartiriladi — kesh kaliti yangilanib, matnlar qayta yaratiladi.
+ */
+export const TTS_PROFILE_TAG = 'p1';
+export const TTS_DEFAULT_MODEL = 'eleven_multilingual_v2';
+/** Eski (2026-12-05 gacha) model: shu model bilan yaratilgan fayllar eski kalit formatida — zaxira sifatida o'qiladi */
+export const TTS_LEGACY_MODEL = 'eleven_flash_v2_5';
+export const TTS_OUTPUT_FORMAT = 'mp3_44100_128';
+export const TTS_VOICE_SETTINGS = {
+  stability: 0.7,
+  similarity_boost: 0.75,
+  style: 0,
+  use_speaker_boost: true,
+  speed: 0.9,
+} as const;
+
 export interface ElevenSpeech {
   audio: Buffer;
   alignment: ElevenAlignment | null;
@@ -54,9 +72,14 @@ export class ElevenLabsClient {
     return process.env.ELEVENLABS_VOICE_ID?.trim() || '';
   }
 
-  /** Standart — eng arzon model (Flash: 1 belgi = 0.5 kredit) */
+  /** Standart — `eleven_multilingual_v2` (yakka so'zni ham toza o'qiydi; 1 belgi = 1 kredit). Eski flash — `.env` orqali. */
   get modelId(): string {
-    return process.env.ELEVENLABS_MODEL_ID?.trim() || 'eleven_flash_v2_5';
+    return process.env.ELEVENLABS_MODEL_ID?.trim() || TTS_DEFAULT_MODEL;
+  }
+
+  /** Eski flash rejimi: 2026-12-05 gacha bo'lgan so'rov (sozlamasiz, 64 kbps) — orqaga qaytarish uchun */
+  get legacyMode(): boolean {
+    return this.modelId === TTS_LEGACY_MODEL;
   }
 
   get hasKey(): boolean {
@@ -69,16 +92,14 @@ export class ElevenLabsClient {
 
   /** `voiceId` berilmasa — `ELEVENLABS_VOICE_ID` */
   async speak(text: string, voiceId: string = this.voiceId): Promise<ElevenSpeech> {
-    const model = this.modelId;
-    const body: Record<string, unknown> = { text, model_id: model };
-    // multilingual_v2 language_code ni qabul qilmaydi; flash/turbo da til aniq ko'rsatiladi
-    if (!/multilingual_v2/.test(model)) body.language_code = 'en';
+    const body = this.requestBody(text);
+    const format = this.legacyMode ? 'mp3_44100_64' : TTS_OUTPUT_FORMAT;
 
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 20_000);
     try {
       const res = await fetch(
-        `${API}/v1/text-to-speech/${encodeURIComponent(voiceId)}/with-timestamps?output_format=mp3_44100_64`,
+        `${API}/v1/text-to-speech/${encodeURIComponent(voiceId)}/with-timestamps?output_format=${format}`,
         {
           method: 'POST',
           headers: { 'xi-api-key': this.apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -96,6 +117,13 @@ export class ElevenLabsClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** So'rov tanasi: model + til + profil sozlamalari (eski flash rejimida — sozlamasiz, avvalgidek) */
+  requestBody(text: string): Record<string, unknown> {
+    const body: Record<string, unknown> = { text, model_id: this.modelId, language_code: 'en' };
+    if (!this.legacyMode) body.voice_settings = { ...TTS_VOICE_SETTINGS };
+    return body;
   }
 
   /**

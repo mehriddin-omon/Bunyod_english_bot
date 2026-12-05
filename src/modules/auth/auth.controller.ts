@@ -79,6 +79,14 @@ export class AuthController {
     return this.authService.deleteOwnAccount(req.user.sub, dto.password);
   }
 
+  /** Ro'yxatdan o'tish formasi: `?username=` va/yoki `?phone=` bandmi (yozish paytida, IP bo'yicha cheklangan) */
+  @Public()
+  @Get('register-check')
+  async registerCheck(@Req() req: any, @Query('username') username?: string, @Query('phone') phone?: string) {
+    const forwarded = String(req.headers?.['x-forwarded-for'] ?? '').split(',')[0].trim();
+    return this.authService.checkRegistration(forwarded || req.ip || 'unknown', username, phone);
+  }
+
   /** Veb-sahifadan (bunyod-english.uz/delete-account): login + parol bilan o'chirish */
   @Public()
   @Post('delete-account')

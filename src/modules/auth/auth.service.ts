@@ -19,6 +19,25 @@ import { UserGamification } from 'src/common/core/entitys/gamification.entity';
 import { StudentProfile } from 'src/common/core/entitys/student-profile.entity';
 import { Role } from 'src/common/utils/enum';
 
+/**
+ * Raqamsiz mehmon akkaunt ochish YOPIQ (2026-12-05, Mehriddin qarori): ro'yxatdan o'tish endi faqat
+ * telefon raqami bilan (forma yoki Telegram bot). Yangi ilova `POST /auth/guest` ni chaqirmaydi; eski
+ * versiyalarning «Boshlash» tugmasi shu xabarni ko'radi (ilova `response.data.message` ni ko'rsatadi,
+ * status 401 emas — refresh interceptoriga tushmaydi). Allaqachon ochilgan mehmonlar ishlayveradi,
+ * `/auth/upgrade` va Telegram orqali saqlash o'zgarmagan.
+ * Favqulodda qayta ochish: `.env` da `AUTH_GUEST_SIGNUP=open` (pm2 restart).
+ */
+/** 426 Upgrade Required (Nest HttpStatus da yo'q) */
+export const UPGRADE_REQUIRED = 426;
+export const GUEST_SIGNUP_CLOSED_CODE = 'GUEST_SIGNUP_CLOSED';
+export const GUEST_SIGNUP_CLOSED_MESSAGE =
+  "Ilovaning yangi versiyasini o'rnating — ro'yxatdan o'tish endi telefon raqami bilan. " +
+  "Hozir «Telegram orqali kirish» tugmasidan ham foydalanishingiz mumkin.";
+
+export function isGuestSignupOpen(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.AUTH_GUEST_SIGNUP ?? '').trim().toLowerCase() === 'open';
+}
+
 /** Bir IP dan soatiga nechta mehmon akkaunt ochish mumkin */
 const GUEST_LIMIT_PER_HOUR = 30; // o‘quv markazida ko‘p bola bitta IP (NAT) orqali chiqadi
 const HOUR_MS = 60 * 60 * 1000;
@@ -37,6 +56,14 @@ function toPhone(login: string): string | null {
   return null;
 }
 
+/** "+998 90 123-45-67" / "901234567" / "8 90…" → "998901234567" (telegram-auth `canonicalPhone` bilan bir xil qoida) */
+function canonicalUzPhone(raw: string | null | undefined): string {
+  const d = (raw ?? '').replace(/\D/g, '');
+  if (d.length === 9) return `998${d}`;
+  if (d.length === 10 && d.startsWith('8')) return `998${d.slice(1)}`;
+  return d;
+}
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -50,6 +77,63 @@ export class AuthService {
 
     private readonly tokenService: TokenService,
   ) {}
+
+  /** IP → ro'yxatdan o'tish formasidagi bandlik tekshiruvlari (yozish paytida ko'p so'raladi) */
+  private readonly checkHits = new Map<string, number[]>();
+
+  /**
+   * RO'YXATDAN O'TISH FORMASI (2026-12-04): login va telefon bandligini yozish paytida tekshirish.
+   * Ochiq endpoint — IP bo'yicha soatiga 300 ta. Telefon har xil formatda saqlangan bo'lishi mumkin
+   * («90 123 45 67», «998…», «+998…») — raqamlar bo'yicha solishtiriladi.
+   */
+  async checkRegistration(ip: string, rawUsername?: string, rawPhone?: string) {
+    const now = Date.now();
+    const hits = (this.checkHits.get(ip) ?? []).filter((t) => now - t < HOUR_MS);
+    if (hits.length >= 300) {
+      throw new HttpException("Juda ko'p urinish. Birozdan keyin qayta urinib ko'ring.", HttpStatus.TOO_MANY_REQUESTS);
+    }
+    hits.push(now);
+    this.checkHits.set(ip, hits);
+    if (this.checkHits.size > 5000) {
+      for (const [key, times] of this.checkHits) {
+        if (times.every((t) => now - t >= HOUR_MS)) this.checkHits.delete(key);
+      }
+    }
+
+    const result: {
+      username?: { available: boolean; message: string };
+      phone?: { available: boolean; message: string };
+    } = {};
+    if (rawUsername !== undefined) {
+      const r = await this.checkUsername('', rawUsername);
+      result.username = { available: r.available, message: r.message };
+    }
+    if (rawPhone !== undefined) {
+      const canon = canonicalUzPhone(rawPhone);
+      if (canon.length !== 12 || !canon.startsWith('998')) {
+        result.phone = { available: false, message: 'Masalan: 90 123 45 67' };
+      } else {
+        const taken = await this.isPhoneTaken(canon);
+        result.phone = { available: !taken, message: taken ? 'Bu telefon raqam band' : "Raqam bo'sh" };
+      }
+    }
+    return result;
+  }
+
+  /** Telefon (canonical, 998XXXXXXXXX) boshqa akkauntda bormi — format farqiga qaramay */
+  private async isPhoneTaken(canon: string): Promise<boolean> {
+    const digits = `regexp_replace(COALESCE(u.phone_number, ''), '[^0-9]', '', 'g')`;
+    const rows: unknown[] = await this.userRepository.query(
+      `SELECT 1 FROM users u
+        WHERE u.phone_number IS NOT NULL
+          AND (CASE WHEN length(${digits}) = 9 THEN '998' || ${digits}
+                    WHEN length(${digits}) = 10 AND left(${digits}, 1) = '8' THEN '998' || substr(${digits}, 2)
+                    ELSE ${digits} END) = $1
+        LIMIT 1`,
+      [canon],
+    );
+    return rows.length > 0;
+  }
 
   /** IP → so'nggi bir soatdagi mehmon yaratish vaqtlari (xotirada, oddiy himoya) */
   private readonly guestHits = new Map<string, number[]>();
@@ -76,6 +160,13 @@ export class AuthService {
    * qurilmadagi refresh token orqali. Saqlash: `upgradeGuest`.
    */
   async createGuest(ip: string) {
+    if (!isGuestSignupOpen()) {
+      // 426 Upgrade Required: eski ilova faqat 401 ni alohida ushlaydi, qolganida xabarni ko'rsatadi
+      throw new HttpException(
+        { message: GUEST_SIGNUP_CLOSED_MESSAGE, code: GUEST_SIGNUP_CLOSED_CODE },
+        UPGRADE_REQUIRED,
+      );
+    }
     this.assertGuestRateLimit(ip);
 
     const user = await this.userRepository.save(
@@ -134,11 +225,12 @@ export class AuthService {
   }
 
   async register(dto: RegisterDto) {
+    this.assertUsernameAllowed(dto.username);
     if (await this.isUsernameTaken(dto.username)) throw new ConflictException('Bu username band');
 
-    if (dto.phoneNumber) {
-      const existingPhone = await this.userRepository.findOne({ where: { phoneNumber: dto.phoneNumber } });
-      if (existingPhone) throw new ConflictException('Bu telefon raqam band');
+    // Telefon har xil formatda saqlangan bo'lishi mumkin — raqamlar bo'yicha solishtiramiz
+    if (dto.phoneNumber && (await this.isPhoneTaken(canonicalUzPhone(dto.phoneNumber)))) {
+      throw new ConflictException('Bu telefon raqam band');
     }
 
     // Ochiq ro'yxatdan o'tishda faqat student yaratiladi. dto.role e'tiborsiz
@@ -149,14 +241,23 @@ export class AuthService {
 
     const user = await this.userRepository.save(
       this.userRepository.create({
-        firstName: dto.firstName,
-        lastName: dto.lastName,
+        firstName: dto.firstName.trim(),
+        lastName: dto.lastName?.trim() || null,
         username: dto.username,
         password: hashedPassword,
         phoneNumber: dto.phoneNumber,
         role,
       }),
     );
+
+    // Tug'ilgan sana student_profiles jadvalida (ilova formasidan, 2026-12-04)
+    let profile: StudentProfile | null = null;
+    if (dto.birthDate) {
+      if (Number.isNaN(Date.parse(dto.birthDate))) throw new BadRequestException("Tug'ilgan sana noto'g'ri");
+      profile = await this.studentProfileRepository.save(
+        this.studentProfileRepository.create({ userId: user.id, birthDate: dto.birthDate }),
+      );
+    }
 
     await this.gamificationRepository.save(
       this.gamificationRepository.create({ userId: user.id }),
@@ -169,7 +270,7 @@ export class AuthService {
     user.refreshToken = await bcrypt.hash(refreshToken, 10);
     await this.userRepository.save(user);
 
-    return { accessToken, refreshToken, user: this.formatUser(user) };
+    return { accessToken, refreshToken, user: this.formatUser(user, profile) };
   }
 
   async login(dto: LoginDto) {
