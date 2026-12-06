@@ -58,8 +58,22 @@ export class PushService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Token qo'shish/yangilash. Token boshqa userda bo'lsa — egasi almashadi. */
+  /**
+   * CPU (2026-12-06): eski ilova versiyalarida token tinglovchisi cheksiz aylanaga tushib, shu endpoint'ni
+   * soniyasiga o'nlab marta chaqirardi. Bir xil user+token 10 daqiqada bazaga ko'pi bilan 1 marta yoziladi.
+   */
+  private readonly recentTokens = new Map<string, number>();
+
   async registerToken(userId: string, token: string, platform = 'android', appBuild?: number | null) {
     const clean = token.trim();
+    const key = `${userId}|${clean}|${appBuild ?? ''}`;
+    const now = Date.now();
+    const prev = this.recentTokens.get(key);
+    if (prev && now - prev < 10 * 60 * 1000) return { registered: true };
+    this.recentTokens.set(key, now);
+    if (this.recentTokens.size > 20_000) {
+      for (const [k, at] of this.recentTokens) if (now - at > 10 * 60 * 1000) this.recentTokens.delete(k);
+    }
     const existing = await this.tokenRepo.findOne({ where: { token: clean } });
     if (existing) {
       existing.userId = userId;
