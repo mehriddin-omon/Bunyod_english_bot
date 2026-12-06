@@ -1,5 +1,6 @@
 import { IsEnum, IsOptional, IsString, MinLength, Matches, ValidateIf } from 'class-validator';
 import { Role } from 'src/common/utils/enum';
+import { IsOptionalPersonName, IsPersonName } from 'src/common/validators/person-name.validator';
 
 export class LoginDto {
   /** Username yoki telefon raqam (+998XXXXXXXXX) */
@@ -11,7 +12,7 @@ export class LoginDto {
 }
 
 export class RegisterDto {
-  @IsString()
+  @IsPersonName()
   firstName: string;
 
   /** Ilovadagi ro'yxatdan o'tish formasida yo'q (2026-12-04) — ixtiyoriy */
@@ -46,8 +47,7 @@ export class RegisterDto {
  * Progress, coin, lug'at — hammasi o'sha user_id da qoladi.
  */
 export class UpgradeAccountDto {
-  @IsString()
-  @MinLength(2, { message: 'Ismingizni kiriting' })
+  @IsPersonName()
   firstName: string;
 
   @IsOptional()
@@ -74,8 +74,7 @@ export class RefreshTokenDto {
 }
 
 export class UpdateProfileDto {
-  @IsOptional()
-  @IsString()
+  @IsOptionalPersonName()
   firstName?: string;
 
   @IsOptional()

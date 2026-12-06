@@ -1,10 +1,10 @@
 import { IsBoolean, IsEnum, IsIn, IsNotEmpty, IsOptional, IsString, Matches, MinLength } from 'class-validator';
 import { CefrLevel } from 'src/common/utils/enum';
+import { IsOptionalPersonName, IsPersonName } from 'src/common/validators/person-name.validator';
 
 /** POST /teacher/students — o'qituvchi yangi o'quvchi qo'shadi */
 export class CreateStudentDto {
-  @IsString()
-  @IsNotEmpty({ message: 'Ism kiritilmagan' })
+  @IsPersonName()
   firstName: string;
 
   @IsString()
@@ -39,8 +39,7 @@ export class CreateStudentDto {
 
 /** PATCH /teacher/students/:id — o'quvchining shaxsiy ma'lumotlari */
 export class UpdateStudentDto {
-  @IsOptional()
-  @IsString()
+  @IsOptionalPersonName()
   firstName?: string;
 
   @IsOptional()

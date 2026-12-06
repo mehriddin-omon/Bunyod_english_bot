@@ -134,6 +134,14 @@ export interface LearnWord {
   wrongAttempts: number;
   srsStep: number;
   nextReviewAt: string | null;
+  /** Oxirgi urinish (ISO); hech ishlanmagan bo'lsa null */
+  lastAttemptAt: string | null;
+}
+
+function lastAttemptIso(pr: UserVocabularyProgress | undefined): string | null {
+  if (!pr || !pr.attempts) return null;
+  const d = pr.lastAttemptAt ?? pr.lastReviewedAt ?? pr.updatedAt ?? null;
+  return d ? new Date(d).toISOString() : null;
 }
 
 @Injectable()
@@ -350,6 +358,7 @@ export class VocabularyLearnService {
           map.set(a.pairId, p);
         }
         p.attempts += 1;
+        p.lastAttemptAt = now;
         if (!a.correct) {
           p.wrongAttempts += 1;
           p.growthCleared = false;
@@ -577,6 +586,7 @@ export class VocabularyLearnService {
     if (!p) p = this.newProgress(userId, pairId);
 
     p.attempts += 1;
+    p.lastAttemptAt = now;
     if (remembered) {
       p.srsStep = Math.min((p.srsStep ?? 0) + 1, SRS_LONG_TERM_STEP);
     } else {
@@ -764,6 +774,7 @@ export class VocabularyLearnService {
         map.set(a.pairId, p);
       }
       p.attempts += 1;
+      p.lastAttemptAt = now;
       if (!a.correct) {
         p.wrongAttempts += 1;
         p.growthCleared = false;
@@ -1320,6 +1331,8 @@ export class VocabularyLearnService {
         // Barcha o'quvchilar bo'yicha urinishlar — `vocabulary_relations` da tayyor turadi
         // (bumpPairStats har javobda yangilaydi). Ilgari har so'rovda user_vocabulary_progress
         // BUTUNLAY o'qib SUM qilinardi (pair_id indeksi yo'q) — 2026-11-25 yuklamasining asosiy sababi.
+        // Eski yozuvlarda last_attempt_at yo'q — takror vaqti yoki yozuv yangilangan payt
+        lastAttemptAt: lastAttemptIso(pr),
         globalAttempts: Number(p.attempts ?? 0),
         globalWrongAttempts: Number(p.wrongAttempts ?? 0),
       };

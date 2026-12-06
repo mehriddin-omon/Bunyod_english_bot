@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
@@ -33,7 +34,33 @@ import { PushService } from '../push/push.service';
  * Shunda `wordIds` to'ldiriladi va `status='in_progress' → 'finished'` bo'ladi.
  */
 @Injectable()
-export class ManguService {
+export class ManguService implements OnModuleInit {
+  /**
+   * CPU (2026-12-06): ilova HAR faol o'quvchida `GET /mangu/invites` ni 4 s da so'raydi (eski versiyalar ham).
+   * Bazaga har safar borilmasin — kimga so'rov kutib turgani xotirada: player2Id → tugash vaqti (ms).
+   * Yozuv bo'lmasa javob darhol `[]`. Backend BITTA jarayonda (last-seen.ts kabi), restartda bazadan tiklanadi.
+   */
+  private readonly pendingInvites = new Map<string, number>();
+
+  async onModuleInit() {
+    try {
+      const rows: Array<{ uid: string; createdAt: Date }> = await this.ds.query(
+        `SELECT player2_id AS uid, created_at AS "createdAt" FROM mangu_matches
+          WHERE status = 'waiting_opponent' AND player2_id IS NOT NULL
+            AND created_at > now() - make_interval(secs => $1)`,
+        [MANGU_INVITE_TTL_SEC],
+      );
+      for (const r of rows) this.markInvite(r.uid, new Date(r.createdAt).getTime());
+    } catch {
+      /* jadval hali yo'q bo'lsa — bo'sh xarita bilan ishlaydi */
+    }
+  }
+
+  private markInvite(userId: string, createdAtMs = Date.now()) {
+    const exp = createdAtMs + (MANGU_INVITE_TTL_SEC + 5) * 1000;
+    if (exp > (this.pendingInvites.get(userId) ?? 0)) this.pendingInvites.set(userId, exp);
+  }
+
   constructor(
     @InjectRepository(ManguMatch) private readonly matches: Repository<ManguMatch>,
     @InjectRepository(Lesson) private readonly lessons: Repository<Lesson>,
@@ -103,6 +130,7 @@ export class ManguService {
     );
     const saved = await this.matches.save(match);
     if (saved.opponentKind === ManguOpponentKind.invite && saved.player2Id) {
+      this.markInvite(saved.player2Id);
       void this.pushInvite(saved, userId);
     }
     return this.getMatch(userId, saved.id);
@@ -110,6 +138,12 @@ export class ManguService {
 
   /** GET /mangu/invites — menga yuborilgan, hali qabul qilinmagan chaqiriqlar */
   async getInvites(userId: string) {
+    const exp = this.pendingInvites.get(userId);
+    if (!exp) return [];
+    if (exp < Date.now()) {
+      this.pendingInvites.delete(userId);
+      return [];
+    }
     const rows: Array<{
       id: string;
       createdAt: Date;
@@ -142,6 +176,7 @@ export class ManguService {
         ORDER BY m.created_at DESC`,
       [userId, MANGU_INVITE_TTL_SEC],
     );
+    if (rows.length === 0) this.pendingInvites.delete(userId); // rad etilgan / qabul qilingan / bekor
     return rows.map((r) => ({
       ...r,
       expiresAt: new Date(new Date(r.createdAt).getTime() + MANGU_INVITE_TTL_SEC * 1000).toISOString(),

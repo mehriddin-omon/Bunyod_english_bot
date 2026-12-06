@@ -10,9 +10,10 @@ import {
   IsArray,
 } from 'class-validator';
 import { Role } from 'src/common/utils/enum';
+import { IsOptionalPersonName, IsPersonName } from 'src/common/validators/person-name.validator';
 
 export class CreateUserDto {
-  @IsString()
+  @IsPersonName()
   firstName: string;
 
   @IsString()
@@ -44,8 +45,7 @@ export class CreateUserDto {
 }
 
 export class UpdateUserByAdminDto {
-  @IsOptional()
-  @IsString()
+  @IsOptionalPersonName()
   firstName?: string;
 
   @IsOptional()

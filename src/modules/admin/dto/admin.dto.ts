@@ -1,9 +1,9 @@
 import { IsEnum, IsOptional, IsString, MinLength } from 'class-validator';
 import { CefrLevel, Role } from 'src/common/utils/enum';
+import { IsOptionalPersonName } from 'src/common/validators/person-name.validator';
 
 export class UpdateUserDto {
-  @IsOptional()
-  @IsString()
+  @IsOptionalPersonName()
   firstName?: string;
 
   @IsOptional()

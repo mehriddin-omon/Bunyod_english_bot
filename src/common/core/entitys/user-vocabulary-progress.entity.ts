@@ -54,6 +54,10 @@ export class UserVocabularyProgress extends BaseEntity {
   @Column({ type: 'timestamptz', name: 'last_reviewed_at', nullable: true })
   lastReviewedAt: Date | null;
 
+  /** Oxirgi javob (har qanday mashq/test, 2026-12-06) — ilovada bo'lak sarlavhasida «Oxirgi urinish» */
+  @Column({ type: 'timestamptz', name: 'last_attempt_at', nullable: true })
+  lastAttemptAt: Date | null;
+
   /** «O'sish nuqtalari» dan chiqarilgan (3 pog'onadan xatosiz o'tdi) */
   @Column({ type: 'boolean', name: 'growth_cleared', default: false })
   growthCleared: boolean;

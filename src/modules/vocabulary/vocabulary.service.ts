@@ -1156,6 +1156,7 @@ export class VocabularyService {
       }
 
       progress.attempts += 1;
+      progress.lastAttemptAt = new Date();
       if (!ans.correct) progress.wrongAttempts += 1;
 
       const errorRate = progress.wrongAttempts / progress.attempts;

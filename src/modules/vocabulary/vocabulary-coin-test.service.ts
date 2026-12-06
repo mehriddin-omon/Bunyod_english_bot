@@ -560,6 +560,7 @@ export class VocabularyCoinTestService {
         });
       }
       progress.attempts += 1;
+      progress.lastAttemptAt = new Date();
       if (!correct) progress.wrongAttempts += 1;
       // SRS: to'g'ri → kamida 2-pog'ona (+7 kun), xato → 0 (+1 kun)
       if (correct) {
