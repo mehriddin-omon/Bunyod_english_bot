@@ -37,6 +37,8 @@ export class Vocabulary extends BaseEntity {
   @Column({ type: 'int', name: 'set_no', default: 1 })
   setNo: number;
 
+  // ESKI (2026-12-09 gacha): so'z darajasidagi sinonim/antonim. Ma'lumot `vocabulary_meaning_links` ga
+  // ko'chirilgan (1792700000000), kodda o'qilmaydi va yozilmaydi; jadvallar ma'lumot yo'qolmasin deb qoldirildi.
   @ManyToMany(() => Vocabulary)
   @JoinTable({
     name: 'vocabulary_synonyms',

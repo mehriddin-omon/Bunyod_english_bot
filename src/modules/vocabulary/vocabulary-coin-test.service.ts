@@ -159,6 +159,29 @@ const normalizeAnswer = (s: string | null | undefined) =>
     .replace(/[’ʼ`]/g, "'")
     .replace(/\s+/g, ' ');
 
+/**
+ * «chashka, finjon» — bitta ma'no (2026-12-09): javob to'liq matnga yoki vergul/nuqtali vergul bilan
+ * ajratilgan variantlardan biriga teng bo'lsa — to'g'ri. Qavs ichidagi vergul ajratmaydi.
+ * Ilova `lentaLogic.answerVariants` bilan bir xil.
+ */
+function answerMatches(given: string | null | undefined, expected: string): boolean {
+  const g = normalizeAnswer(given);
+  if (!g) return false;
+  const parts: string[] = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of expected) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    if ((ch === ',' || ch === ';') && depth === 0) {
+      parts.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  parts.push(cur);
+  return [expected, ...parts].some((p) => normalizeAnswer(p) === g);
+}
+
 function shuffle<T>(arr: T[]): T[] {
   const a = arr.slice();
   for (let i = a.length - 1; i > 0; i--) {
@@ -438,7 +461,7 @@ export class VocabularyCoinTestService {
     const lateOnServer = elapsedSec > COIN_TEST_RULES.timeLimitSec + COIN_TEST_RULES.serverSlackSec;
     const expected = expectedAnswerOf(card);
     const timedOut = answer == null || (typeof answer === 'string' && answer.trim() === '') || lateOnServer;
-    const correct = !timedOut && normalizeAnswer(answer) === normalizeAnswer(expected);
+    const correct = !timedOut && answerMatches(answer, expected);
 
     card.answer = answer ?? null;
     card.correct = correct;

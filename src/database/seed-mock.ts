@@ -28,6 +28,7 @@ dotenv.config();
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
+import { meaningKey } from '../modules/vocabulary/vocabulary-meta.util';
 import * as bcrypt from 'bcrypt';
 
 // ─── Sozlamalar ──────────────────────────────────────────────────────────────
@@ -947,7 +948,7 @@ async function seedAchievements(): Promise<{ id: string; code: string }[]> {
     const found = await ds.query(`SELECT id FROM achievements WHERE code = $1`, [a.code]);
     if (found.length) continue;
     await insertMany('achievements',
-      ['id', 'code', 'title', 'description', 'icon', 'xp_reward', 'condition_type', 'condition_value'],
+      ['id', 'code', 'title', 'description', 'icon', 'coin_reward', 'condition_type', 'condition_value'],
       [[uuid(), a.code, a.title, a.description, a.icon, a.xp, a.type, a.value]]);
   }
   return ds.query(`SELECT id, code FROM achievements`);
@@ -1517,15 +1518,16 @@ async function seedVocabulary(lessons: LessonRow[]): Promise<string[]> {
   const uzRows: any[][] = [];
   const relRows: any[][] = [];
   const exRows: any[][] = [];
-  const synRows: any[][] = [];
-  const antRows: any[][] = [];
+  // 2026-12-09: sinonim/antonim — ma'no kalitlari bo'yicha (vocabulary_meaning_links, a_key < b_key)
+  const linkRows: any[][] = [];
 
-  const enId = new Map<string, string>();
+  /** inglizcha so'z → ma'no kaliti (so'z|tarjima) */
+  const enKey = new Map<string, string>();
   VOCAB.forEach((v, i) => {
     const eid = uuid();
     const uid = uuid();
     const pid = uuid();
-    enId.set(v.en, eid);
+    enKey.set(v.en, meaningKey(v.en, v.uz));
     const lesson = lessons[i % lessons.length];
     enRows.push([eid, v.en, 'en', v.ipa || null, v.pos, lesson?.id ?? null,
       `tts/${v.en}.mp3`, `https://api.dicebear.com/9.x/icons/svg?seed=${encodeURIComponent(v.en)}`, i]);
@@ -1539,14 +1541,19 @@ async function seedVocabulary(lessons: LessonRow[]): Promise<string[]> {
     }
   });
 
-  for (const [a, b] of SYNONYMS) {
-    const x = enId.get(a); const y = enId.get(b);
-    if (x && y) { synRows.push([x, y]); synRows.push([y, x]); }
-  }
-  for (const [a, b] of ANTONYMS) {
-    const x = enId.get(a); const y = enId.get(b);
-    if (x && y) { antRows.push([x, y]); antRows.push([y, x]); }
-  }
+  const linkSeen = new Set<string>();
+  const addLinks = (pairs: [string, string][], kind: 'syn' | 'ant') => {
+    for (const [a, b] of pairs) {
+      const x = enKey.get(a); const y = enKey.get(b);
+      if (!x || !y || x === y) continue;
+      const [lo, hi] = x < y ? [x, y] : [y, x];
+      if (linkSeen.has(`${lo}~${hi}`)) continue;
+      linkSeen.add(`${lo}~${hi}`);
+      linkRows.push([uuid(), lo, hi, kind]);
+    }
+  };
+  addLinks(SYNONYMS, 'syn');
+  addLinks(ANTONYMS, 'ant');
 
   const vCols = ['id', 'word', 'lang', 'ipa', 'pos', 'lesson_id', 'voice_file_id', 'image_url', 'order_index'];
   await insertMany('vocabularys', vCols, enRows);
@@ -1555,10 +1562,9 @@ async function seedVocabulary(lessons: LessonRow[]): Promise<string[]> {
     ['id', 'vocabulary_id', 'translation_id', 'attempts', 'wrong_attempts', 'difficulty'], relRows);
   await insertMany('vocabulary_examples',
     ['id', 'pair_id', 'english_text', 'uzbek_text', 'highlight_word', 'order_index'], exRows);
-  await insertMany('vocabulary_synonyms', ['vocabulary_id', 'synonym_id'], synRows);
-  await insertMany('vocabulary_antonyms', ['vocabulary_id', 'antonym_id'], antRows);
+  await insertMany('vocabulary_meaning_links', ['id', 'a_key', 'b_key', 'kind'], linkRows);
 
-  log(`📗 Lug'at: ${VOCAB.length} juftlik, ${exRows.length} misol, ${synRows.length / 2} sinonim, ${antRows.length / 2} antonim`);
+  log(`📗 Lug'at: ${VOCAB.length} juftlik, ${exRows.length} misol, ${linkRows.length} sinonim/antonim bog'lanishi`);
   return relRows.map((r) => r[0]);
 }
 

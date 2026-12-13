@@ -73,6 +73,10 @@ export class OnlineLesson extends BaseEntity {
   @Column({ type: 'jsonb', name: 'settings' })
   settings: OnlineLessonSettings;
 
+  /** Webinar banneri (2026-12-12) — o'qituvchi yuklaydi, ilova Asosiy sahifadagi «Webinar» kartasida ko'rsatadi */
+  @Column({ type: 'varchar', name: 'banner_url', length: 500, nullable: true })
+  bannerUrl: string | null;
+
   /** Eslatmalar: darsdan necha daqiqa oldin (0 = boshlanganda) */
   @Column({ type: 'jsonb', name: 'reminders', default: () => `'[60,10,0]'` })
   reminders: number[];

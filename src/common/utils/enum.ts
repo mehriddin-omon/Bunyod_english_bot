@@ -133,14 +133,31 @@ export enum XpSource {
    * `reference_id` = match idsi; `reference_key` = `mangu:<matchId>:q<idx>` yoki `mangu:<matchId>:win`.
    */
   mangu = 'mangu',
+  /**
+   * YUTUQ darajasi ochilgani uchun (2026-12-12). `reference_key` = `ach:<code>`.
+   * Hamyon va jami balansga qo'shiladi, HAFTALIK reyting/ligaga kirmaydi.
+   */
+  achievement = 'achievement',
 }
 
+/** Yutuq metrikalari (2026-12-12) — `modules/achievements/achievements.catalog.ts` */
 export enum AchievementCondition {
-  streak = 'streak',
   lessons = 'lessons',
+  units = 'units',
+  streak = 'streak',
   vocabulary = 'vocabulary',
-  score = 'score',
-  attendance = 'attendance',
+  coin_test_perfect = 'coin_test_perfect',
+  perfect_exercise = 'perfect_exercise',
+  speaking = 'speaking',
+  writing = 'writing',
+  league = 'league',
+  week_winner = 'week_winner',
+  mangu_wins = 'mangu_wins',
+  likes = 'likes',
+  coins_total = 'coins_total',
+  early_bird = 'early_bird',
+  night_owl = 'night_owl',
+  comeback = 'comeback',
 }
 
 export enum GroupStatus {

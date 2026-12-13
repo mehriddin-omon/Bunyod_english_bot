@@ -1,6 +1,6 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException, ConflictException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In, IsNull } from 'typeorm';
+import { Repository, In, IsNull, EntityManager } from 'typeorm';
 import { Vocabulary } from 'src/common/core/entitys/vocabulary.entity';
 import { VocabularyRelation } from 'src/common/core/entitys/vocabulary-relation.entity';
 import { VocabularyExample } from 'src/common/core/entitys/vocabulary-example.entity';
@@ -15,8 +15,37 @@ import { SessionFilter, SessionMode } from './dto';
 import { XpService } from '../gamification/xp.service';
 import { LessonScoreService } from 'src/common/services/lesson-score.service';
 import { LessonGatingService } from 'src/common/services/lesson-gating.service';
-import { LEARN_RULES } from './vocabulary-learn.service';
+import { LEARN_RULES } from './vocabulary-learn.rules';
 import { PartOfSpeech } from 'src/common/utils/enum';
+import { cleanCollocations, commentKey, findOrCreateCategories, meaningKey, MEANING_KEY_SQL, normCategoryName } from './vocabulary-meta.util';
+import type { VocabLinkKind } from 'src/common/core/entitys/vocabulary-meaning-link.entity';
+
+/** Bitta ma'no — teacher formasi, Excel qatori va import uchun umumiy shakl */
+export interface MeaningInput {
+  word: string;
+  translation: string;
+  ipa?: string;
+  pos?: PartOfSpeech;
+  exampleEn?: string;
+  exampleUz?: string;
+  collocations?: { en: string; uz?: string | null }[];
+  category?: string;
+  imageUrl?: string;
+}
+
+/** Teacher ko'radigan bog'lanish: qaysi ma'noga (eng oldingi dars nusxasi) */
+export interface TeacherLink {
+  id: string;
+  kind: VocabLinkKind;
+  key: string;
+  pairId: string | null;
+  word: string;
+  translation: string;
+  lessonId: string | null;
+  lessonCode: string | null;
+}
+
+const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 
 // ── SRS constants ─────────────────────────────────────────────────────────────
 const OVERDUE_MS              = 14 * 86_400_000;
@@ -106,36 +135,6 @@ function computeVocabStatus(current: VocabStatus | undefined): VocabStatus {
   return current === VocabStatus.mastered ? VocabStatus.mastered : VocabStatus.learning;
 }
 
-/**
- * «idish, taom» → ['idish', 'taom'] — vergul (yoki «;») bilan berilgan ma'nolar ALOHIDA juftlik bo'ladi.
- * Qavs ichidagi vergul bo'linmaydi: «olmoq (sotib, qabul)» bitta ma'no. Takror va bo'sh qismlar tashlanadi.
- */
-export function splitMeanings(text: string, max = 8): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let cur = '';
-  for (const ch of text) {
-    if (ch === '(') depth++;
-    else if (ch === ')') depth = Math.max(0, depth - 1);
-    if ((ch === ',' || ch === ';' || ch === '،') && depth === 0) {
-      parts.push(cur);
-      cur = '';
-    } else cur += ch;
-  }
-  parts.push(cur);
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of parts) {
-    const t = raw.trim();
-    const k = t.toLowerCase();
-    if (t && !seen.has(k)) {
-      seen.add(k);
-      out.push(t);
-    }
-  }
-  return out.slice(0, max);
-}
-
 @Injectable()
 export class VocabularyService {
   private readonly logger = new Logger(VocabularyService.name);
@@ -193,66 +192,88 @@ export class VocabularyService {
 
   // ─── Teacher: word / pair CRUD ──────────────────────────────────────────────
 
-  async createWord(data: { word: string; lang: string; ipa?: string; pos?: string; lessonId?: string }) {
-    // Yangi so'z darsning FAOL lug'at to'planiga qo'shiladi (eski to'plamlar o'zgarmaydi)
-    const lesson = data.lessonId ? await this.lessonRepo.findOne({ where: { id: data.lessonId } }) : null;
-    const setNo = lesson?.vocabSetNo ?? 1;
-    const maxOrder = await this.wordRepo
-      .createQueryBuilder('v')
-      .select('MAX(v.order_index)', 'max')
-      .where(data.lessonId ? 'v.lesson_id = :lessonId AND v.set_no = :setNo' : 'v.lesson_id IS NULL', {
-        lessonId: data.lessonId,
-        setNo,
-      })
-      .getRawOne();
-    const orderIndex = parseInt(maxOrder?.max ?? '0', 10) + 1;
-
-    const word = this.wordRepo.create({
-      word: data.word.trim(),
-      lang: data.lang,
-      ipa: data.ipa ?? null,
-      pos: (data.pos as any) ?? null,
-      lessonId: data.lessonId ?? null,
-      setNo,
-      orderIndex,
-    });
-    const saved = await this.wordRepo.save(word);
-
-    // Talaffuz — darhol, «Lug'at ovozi» bilan (teacher «AI» sahifasi). Javobni kutdirmaydi;
-    // xato bo'lsa so'z baribir saqlangan, talaffuz bo'sh qoladi («Talaffuzni yaratish» to'ldiradi).
-    if (data.lang === 'en') this.voiceWordInBackground(saved.id, saved.word);
-
-    return saved;
+  /**
+   * Darsga bitta MA'NO qo'shish (teacher formasi). So'z darsning faol to'plamida bo'lsa o'sha so'zga
+   * yangi juftlik qo'shiladi (ring = uzuk → ring = qo'ng'iroq), bo'lmasa yaratiladi. Shu so'z+tarjima
+   * allaqachon bo'lsa — 409 (takror ma'no yaratilmaydi).
+   */
+  async addMeaning(lessonId: string | null, item: MeaningInput) {
+    const lesson = lessonId ? await this.lessonRepo.findOne({ where: { id: lessonId } }) : null;
+    if (lessonId && !lesson) throw new NotFoundException('Dars topilmadi');
+    const res = await this.wordRepo.manager.transaction((m) => this.saveMeanings(m, lessonId, lesson?.vocabSetNo ?? 1, [item]));
+    if (!res.pairIds.length) throw new ConflictException(lessonId ? "Bu ma'no darsda bor" : "Bu ma'no lug'atda bor");
+    this.voiceInBackground(res.newEnWords);
+    const pairId = res.pairIds[0];
+    if (!lessonId) return { pairId };
+    const [row] = await this.getPairsForLesson(lessonId, [pairId]);
+    return row ?? { pairId };
   }
 
-  async createPair(data: { vocabularyId: string; translationId: string }) {
-    const [src, trg] = await Promise.all([
-      this.wordRepo.findOne({ where: { id: data.vocabularyId } }),
-      this.wordRepo.findOne({ where: { id: data.translationId } }),
-    ]);
-    if (!src) throw new BadRequestException('vocabularyId topilmadi');
-    if (!trg) throw new BadRequestException('translationId topilmadi');
+  /**
+   * Ma'nolarni (so'z + tarjima juftliklarini) dars to'plamiga yozadi — bitta qoida hamma joyda:
+   * - inglizcha so'z to'plamda BIR MARTA (lower(word) bo'yicha topiladi yoki yaratiladi);
+   * - o'zbekcha tarjima ham bir marta; matn bo'linmaydi («chashka, finjon» — bitta ma'no);
+   * - so'z+tarjima juftligi bor bo'lsa o'tkazib yuboriladi (`skipped`).
+   * Turkum, rasm, kollokatsiya, to'plam va misol — juftlikniki (ma'noniki).
+   */
+  async saveMeanings(m: EntityManager, lessonId: string | null, setNo: number, items: MeaningInput[]) {
+    const wr = m.getRepository(Vocabulary);
+    const pr = m.getRepository(VocabularyRelation);
+    const er = m.getRepository(VocabularyExample);
+    const scope = lessonId ? { lessonId, setNo } : { lessonId: IsNull() };
+    const existing = await wr.find({ where: scope as any, order: { orderIndex: 'ASC' } });
+    const en = new Map<string, Vocabulary>();
+    const uz = new Map<string, Vocabulary>();
+    for (const w of existing) (w.lang === 'en' ? en : uz).has(commentKey(w.word)) || (w.lang === 'en' ? en : uz).set(commentKey(w.word), w);
+    const pairs = existing.length
+      ? await pr.find({ where: { vocabularyId: In(existing.filter((w) => w.lang === 'en').map((w) => w.id)) } })
+      : [];
+    const have = new Set(pairs.map((p) => `${p.vocabularyId}|${p.translationId}`));
+    let order = existing.reduce((mx, w) => Math.max(mx, Number(w.orderIndex ?? 0)), 0);
+    const categories = await findOrCreateCategories(m, items.map((i) => i.category ?? ''));
 
-    const pair = this.pairRepo.create({
-      vocabularyId: data.vocabularyId,
-      translationId: data.translationId,
-      attempts: 0,
-      wrongAttempts: 0,
-      difficulty: 0,
-    });
-    const saved = await this.pairRepo.save(pair);
-    return {
-      pairId: saved.id,
-      vocabularyId: saved.vocabularyId,
-      translationId: saved.translationId,
-      word: src.word,
-      translation: trg.word,
-      ipa: src.ipa,
-      pos: src.pos,
-      attempts: 0,
-      wrongAttempts: 0,
-      difficulty: 0,
-    };
+    const pairIds: string[] = [];
+    const newEnWords: Vocabulary[] = [];
+    let skipped = 0;
+    for (const raw of items) {
+      const word = raw.word.replace(/\s+/g, ' ').trim();
+      const translation = raw.translation.replace(/\s+/g, ' ').trim();
+      if (!word || !translation) { skipped++; continue; }
+      let src = en.get(commentKey(word));
+      if (!src) {
+        src = await wr.save(wr.create({
+          word, lang: 'en', ipa: raw.ipa?.trim() || null, pos: raw.pos ?? null, lessonId, setNo, orderIndex: ++order,
+        }));
+        en.set(commentKey(word), src);
+        newEnWords.push(src);
+      } else if (!src.ipa && raw.ipa?.trim()) {
+        src.ipa = raw.ipa.trim();
+        await wr.save(src);
+      }
+      let trg = uz.get(commentKey(translation));
+      if (!trg) {
+        trg = await wr.save(wr.create({ word: translation, lang: 'uz', ipa: null, pos: null, lessonId, setNo, orderIndex: order }));
+        uz.set(commentKey(translation), trg);
+      }
+      const k = `${src.id}|${trg.id}`;
+      if (have.has(k)) { skipped++; continue; }
+      have.add(k);
+      const cat = normCategoryName(raw.category ?? '');
+      const pair = await pr.save(pr.create({
+        vocabularyId: src.id, translationId: trg.id, attempts: 0, wrongAttempts: 0, difficulty: 0,
+        pos: raw.pos ?? null,
+        imageUrl: raw.imageUrl?.trim() || null,
+        collocations: cleanCollocations(raw.collocations),
+        categoryId: cat ? categories.get(cat.toLowerCase()) ?? null : null,
+      }));
+      if (raw.exampleEn?.trim()) {
+        await er.save(er.create({
+          pairId: pair.id, englishText: raw.exampleEn.trim(), uzbekText: raw.exampleUz?.trim() || null, highlightWord: null, orderIndex: 0,
+        }));
+      }
+      pairIds.push(pair.id);
+    }
+    return { pairIds, skipped, newEnWords };
   }
 
   async updateWord(wordId: string, data: { word?: string; ipa?: string; pos?: string; imageUrl?: string }) {
@@ -326,27 +347,16 @@ export class VocabularyService {
    *
    * Hammasi bitta tranzaksiyada: xato bo'lsa hech narsa o'zgarmaydi.
    */
-  async replaceLessonVocabulary(
-    lessonId: string,
-    items: { word: string; ipa?: string; translation: string; pos?: PartOfSpeech; exampleEn?: string; exampleUz?: string }[],
-  ) {
+  async replaceLessonVocabulary(lessonId: string, items: MeaningInput[]) {
+    // Bitta qator = bitta ma'no. Ko'p ma'noli so'z bir necha qatorda keladi (book = kitob / band qilmoq) —
+    // so'z bir marta saqlanadi, juftliklar alohida. Faqat so'z+tarjima bir xil bo'lgan takror qator tashlanadi.
     const seen = new Set<string>();
-    const words = items
-      .map((i) => ({
-        word: i.word.trim(),
-        ipa: i.ipa?.trim() || null,
-        translation: i.translation.trim(),
-        pos: i.pos ?? null,
-        exampleEn: i.exampleEn?.trim() || null,
-        exampleUz: i.exampleUz?.trim() || null,
-      }))
-      .filter((i) => i.word && i.translation)
-      .filter((i) => {
-        const key = i.word.toLowerCase();
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
+    const words = items.filter((i) => {
+      const key = meaningKey(i.word ?? '', i.translation ?? '');
+      if (!i.word?.trim() || !i.translation?.trim() || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     if (!words.length) throw new BadRequestException("So'zlar ro'yxati bo'sh");
 
     const result = await this.wordRepo.manager.transaction(async (m) => {
@@ -375,50 +385,11 @@ export class VocabularyService {
 
       await m.query(`UPDATE lessons SET vocab_set_no = $2 WHERE id = $1`, [lessonId, newSet]);
 
-      const wordRepo = m.getRepository(Vocabulary);
-      const en = await wordRepo.save(
-        words.map((w, i) =>
-          wordRepo.create({ word: w.word, lang: 'en', ipa: w.ipa, pos: w.pos, lessonId, setNo: newSet, orderIndex: i + 1 }),
-        ),
-      );
-      // Har bir ma'no — alohida o'zbekcha so'z va alohida juftlik (relation). Inglizcha so'z bitta qoladi.
-      const flat = words.flatMap((w, i) =>
-        splitMeanings(w.translation).map((t, k) => ({ enIndex: i, text: t, order: k })),
-      );
-      const uz = await wordRepo.save(
-        flat.map((f, j) =>
-          wordRepo.create({ word: f.text, lang: 'uz', ipa: null, pos: null, lessonId, setNo: newSet, orderIndex: j + 1 }),
-        ),
-      );
-      const pairRepo = m.getRepository(VocabularyRelation);
-      const pairs = await pairRepo.save(
-        flat.map((f, j) =>
-          pairRepo.create({ vocabularyId: en[f.enIndex].id, translationId: uz[j].id, attempts: 0, wrongAttempts: 0, difficulty: 0 }),
-        ),
-      );
-      // Misol gap (Excel importidan) — so'zning har bir ma'no juftligiga
-      const exampleRepo = m.getRepository(VocabularyExample);
-      const examples = flat.flatMap((f, j) => {
-        const w = words[f.enIndex];
-        return w.exampleEn
-          ? [exampleRepo.create({ pairId: pairs[j].id, englishText: w.exampleEn, uzbekText: w.exampleUz, highlightWord: null, orderIndex: 0 })]
-          : [];
-      });
-      if (examples.length) await exampleRepo.save(examples);
-      return { oldSet, newSet, pinnedStudents: pinned.length, created: flat.length, enWords: en };
+      const saved = await this.saveMeanings(m, lessonId, newSet, words);
+      return { oldSet, newSet, pinnedStudents: pinned.length, created: saved.pairIds.length, enWords: saved.newEnWords };
     });
 
-    // Talaffuz (TTS) — javobni kutdirmaydi, ketma-ket (provayderga bosim tushmasin)
-    void (async () => {
-      for (const w of result.enWords) {
-        try {
-          const voiceFileId = await this.ttsService.generate(w.word, 'vocabulary');
-          if (voiceFileId) await this.wordRepo.update(w.id, { voiceFileId });
-        } catch {
-          /* talaffuz keyin `admin/regenerate-tts` bilan to'ldiriladi */
-        }
-      }
-    })();
+    this.voiceInBackground(result.enWords);
 
     return {
       retiredSet: result.oldSet,
@@ -430,7 +401,7 @@ export class VocabularyService {
 
   // ─── Teacher: pairs for lesson ──────────────────────────────────────────────
 
-  async getPairsForLesson(lessonId: string) {
+  async getPairsForLesson(lessonId: string, onlyPairIds?: string[]) {
     const lesson = await this.lessonRepo.findOne({ where: { id: lessonId } });
     const words = await this.wordRepo.find({
       where: { lessonId, lang: 'en', setNo: lesson?.vocabSetNo ?? 1 },
@@ -439,12 +410,16 @@ export class VocabularyService {
     const wordIds = words.map((w) => w.id);
     if (!wordIds.length) return [];
 
-    const pairs = await this.pairRepo
+    const qb = this.pairRepo
       .createQueryBuilder('r')
       .leftJoinAndSelect('r.vocabulary', 'src')
       .leftJoinAndSelect('r.translation', 'trg')
+      .leftJoinAndSelect('r.category', 'cat')
       .where('r.vocabulary_id IN (:...ids)', { ids: wordIds })
-      .getMany();
+      .orderBy('src.order_index', 'ASC')
+      .addOrderBy('r.created_at', 'ASC');
+    if (onlyPairIds) qb.andWhere('r.id IN (:...only)', { only: onlyPairIds.length ? onlyPairIds : [NIL_UUID] });
+    const pairs = await qb.getMany();
     if (!pairs.length) return [];
 
     // «Urinish» / «Qiyinlik» — barcha javoblar daftaridan (vocabulary_practice_logs):
@@ -468,6 +443,7 @@ export class VocabularyService {
       .groupBy('e.pairId')
       .getRawMany<{ pairId: string; cnt: number }>();
     const exampleMap = new Map(exampleCounts.map((r) => [r.pairId, Number(r.cnt)]));
+    const links = await this.linksFor(pairs.map((p) => meaningKey(p.vocabulary.word, p.translation.word)));
 
     return pairs.map((p) => {
       const st = statMap.get(p.id);
@@ -480,13 +456,16 @@ export class VocabularyService {
         translationId: p.translationId,
         word:          p.vocabulary.word,
         ipa:           p.vocabulary.ipa,
-        pos:           p.vocabulary.pos,
-        imageUrl:      p.vocabulary.imageUrl,
+        pos:           p.pos ?? p.vocabulary.pos,
+        imageUrl:      p.imageUrl ?? p.vocabulary.imageUrl,
         translation:   p.translation.word,
         attempts,
         wrongAttempts,
         difficulty:    attempts > 0 ? wrongAttempts / attempts : 0,
         exampleCount:  exampleMap.get(p.id) ?? 0,
+        collocations:  p.collocations ?? [],
+        category:      p.category ? { id: p.category.id, name: p.category.name } : null,
+        links:         links.get(meaningKey(p.vocabulary.word, p.translation.word)) ?? [],
       };
     });
   }
@@ -496,14 +475,18 @@ export class VocabularyService {
   async getPairDetail(pairId: string, userId?: string) {
     const pair = await this.pairRepo.findOne({
       where: { id: pairId },
-      relations: ['vocabulary', 'vocabulary.synonyms', 'vocabulary.antonyms', 'translation'],
+      relations: ['vocabulary', 'translation', 'category'],
     });
     if (!pair) throw new NotFoundException('Juft topilmadi');
 
-    const [examples, progress] = await Promise.all([
+    const key = meaningKey(pair.vocabulary.word, pair.translation.word);
+    const [examples, progress, allLinks, reached] = await Promise.all([
       this.exampleRepo.find({ where: { pairId }, order: { orderIndex: 'ASC' } }),
       userId ? this.progressRepo.findOne({ where: { userId, pairId } }) : null,
+      this.linksFor([key]),
+      this.lessonGating.getReachedLessonIds(userId),
     ]);
+    const links = (allLinks.get(key) ?? []).filter((l) => !reached || (!!l.lessonId && reached.has(l.lessonId)));
 
     return {
       pairId:        pair.id,
@@ -511,15 +494,19 @@ export class VocabularyService {
       translationId: pair.translationId,
       word:          pair.vocabulary.word,
       ipa:           pair.vocabulary.ipa,
-      pos:           pair.vocabulary.pos,
-      imageUrl:      pair.vocabulary.imageUrl,
+      pos:           pair.pos ?? pair.vocabulary.pos,
+      imageUrl:      pair.imageUrl ?? pair.vocabulary.imageUrl,
       voiceFileId:   pair.vocabulary.voiceFileId,
       translation:   pair.translation.word,
       difficulty:    pair.difficulty,
       attempts:      pair.attempts,
       wrongAttempts: pair.wrongAttempts,
-      synonyms:  (pair.vocabulary.synonyms  ?? []).map((s) => s.word),
-      antonyms:  (pair.vocabulary.antonyms  ?? []).map((a) => a.word),
+      collocations: pair.collocations ?? [],
+      category:  pair.category ? { id: pair.category.id, name: pair.category.name } : null,
+      // Talaba — faqat yetib kelgan darslaridagi ma'nolar; teacher — hammasi
+      links,
+      synonyms:  links.filter((l) => l.kind === 'syn').map((l) => l.word),
+      antonyms:  links.filter((l) => l.kind === 'ant').map((l) => l.word),
       examples:  examples.map((e) => ({
         id:            e.id,
         englishText:   e.englishText,
@@ -1030,8 +1017,6 @@ export class VocabularyService {
       this.pairRepo
         .createQueryBuilder('r')
         .leftJoinAndSelect('r.vocabulary', 'src')
-        .leftJoinAndSelect('src.synonyms', 'syn')
-        .leftJoinAndSelect('src.antonyms', 'ant')
         .leftJoinAndSelect('r.translation', 'trg')
         .where('r.id IN (:...ids)', { ids: selectedIds })
         .getMany(),
@@ -1092,8 +1077,6 @@ export class VocabularyService {
         imageUrl:    pair.vocabulary.imageUrl,
         voiceFileId: pair.vocabulary.voiceFileId,
         translation: pair.translation.word,
-        synonyms:    (pair.vocabulary.synonyms  ?? []).map((s) => s.word),
-        antonyms:    (pair.vocabulary.antonyms  ?? []).map((a) => a.word),
         examples:    (exampleMap.get(pair.id) ?? []).map((e) => ({
           englishText:   e.englishText,
           uzbekText:     e.uzbekText,
@@ -1496,6 +1479,80 @@ export class VocabularyService {
       .generate(text, 'vocabulary')
       .then((voiceFileId) => (voiceFileId ? this.wordRepo.update(wordId, { voiceFileId }) : undefined))
       .catch((err) => this.logger.warn(`So'z talaffuzi yozilmadi (${wordId}): ${(err as Error).message}`));
+  }
+
+  /** Yangi inglizcha so'zlar talaffuzi — ketma-ket (provayderga bosim tushmasin), javobni kutdirmaydi */
+  voiceInBackground(words: Vocabulary[]): void {
+    if (!words.length) return;
+    void (async () => {
+      for (const w of words) {
+        try {
+          const voiceFileId = await this.ttsService.generate(w.word, 'vocabulary');
+          if (voiceFileId) await this.wordRepo.update(w.id, { voiceFileId });
+        } catch {
+          /* talaffuz keyin `admin/regenerate-tts` bilan to'ldiriladi */
+        }
+      }
+    })();
+  }
+
+  // ─── Ma'nolar orasidagi bog'lanish (sinonim / antonim) ──────────────────────
+
+  /**
+   * Ma'no kalitlari → bog'lanishlar (teacher uchun, cheklovsiz). Har bog'langan ma'noning
+   * faol to'plamdagi eng oldingi dars nusxasi ko'rsatiladi; bazadan o'chgan ma'no `pairId: null`.
+   */
+  async linksFor(keys: string[]): Promise<Map<string, TeacherLink[]>> {
+    const out = new Map<string, TeacherLink[]>();
+    const uniq = [...new Set(keys)];
+    if (!uniq.length) return out;
+    const rows: { id: string; a_key: string; b_key: string; kind: VocabLinkKind }[] = await this.pairRepo.manager.query(
+      `SELECT id, a_key, b_key, kind FROM vocabulary_meaning_links
+        WHERE a_key = ANY($1::text[]) OR b_key = ANY($1::text[]) ORDER BY created_at`,
+      [uniq],
+    );
+    if (!rows.length) return out;
+    const targets = await this.resolveMeanings([...new Set(rows.flatMap((r) => [r.a_key, r.b_key]))]);
+    for (const k of uniq) {
+      const list: TeacherLink[] = [];
+      for (const r of rows) {
+        if (r.a_key !== k && r.b_key !== k) continue;
+        const other = r.a_key === k ? r.b_key : r.a_key;
+        const t = targets.get(other);
+        const [w, tr] = other.split('|');
+        list.push({
+          id: r.id, kind: r.kind, key: other, pairId: t?.pairId ?? null,
+          word: t?.word ?? w, translation: t?.translation ?? tr ?? '', lessonId: t?.lessonId ?? null, lessonCode: t?.lessonCode ?? null,
+        });
+      }
+      if (list.length) out.set(k, list);
+    }
+    return out;
+  }
+
+  /** Ma'no kalitlari → faol to'plamdagi eng oldingi nusxa (juftlik, so'z, tarjima, dars kodi) */
+  async resolveMeanings(keys: string[]) {
+    const out = new Map<string, { pairId: string; word: string; translation: string; lessonId: string | null; lessonCode: string | null }>();
+    if (!keys.length) return out;
+    const rows: any[] = await this.pairRepo.manager.query(
+      `SELECT DISTINCT ON (x.mk) x.* FROM (
+         SELECT ${MEANING_KEY_SQL()} AS mk, r.id AS pair_id, src.word, trg.word AS translation, src.lesson_id,
+                CASE WHEN l.id IS NULL THEN NULL WHEN u.number IS NULL THEN l.order_index::text
+                     ELSE u.number::text || '.' || l.order_index::text END AS code,
+                u.number AS u_no, l.order_index AS l_no
+           FROM vocabulary_relations r
+           JOIN vocabularys src ON src.id = r.vocabulary_id AND src.lang = 'en'
+           JOIN vocabularys trg ON trg.id = r.translation_id
+           LEFT JOIN lessons l ON l.id = src.lesson_id
+           LEFT JOIN units u ON u.id = l.unit_id
+          WHERE (src.lesson_id IS NULL OR src.set_no = l.vocab_set_no)
+            AND ${MEANING_KEY_SQL()} = ANY($1::text[])
+       ) x
+       ORDER BY x.mk, x.u_no NULLS LAST, x.l_no NULLS LAST`,
+      [keys],
+    );
+    for (const r of rows) out.set(r.mk, { pairId: r.pair_id, word: r.word, translation: r.translation, lessonId: r.lesson_id ?? null, lessonCode: r.code ?? null });
+    return out;
   }
 
   /**

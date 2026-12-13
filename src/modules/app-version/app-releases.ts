@@ -184,10 +184,34 @@ const NOTES_1_3_0: ReleaseNote[] = [
   },
 ];
 
+/** 1.4.0 (versionCode 14, 2026-12). 14 avval 1.3.0 + push tuzatish uchun belgilangan edi,
+ *  lekin u AAB build qilinmagan — 14 shu relizga berildi. Push tuzatishi ham shu relizda. */
+const NOTES_1_4_0: ReleaseNote[] = [
+  {
+    icon: 'star',
+    title: 'Yutuqlar',
+    text: "Darslar, lug'at va Mangu uchun medallar yig'ing va coin oling.",
+  },
+  {
+    icon: 'rating',
+    title: 'Guruh bellashuvi',
+    text: "Mangu'da butun guruh bilan bellashing, ball teng bo'lsa tezroq javob bergan yutadi.",
+  },
+  {
+    icon: 'dictionary',
+    title: "Yangi lug'at",
+    text: "So'zlar to'plamlarda, sinonim va antonimlari bilan birga o'rganiladi.",
+  },
+  {
+    icon: 'coin',
+    title: "Do'kon",
+    text: "Coinlarga qor va bayram effektlarini sotib oling, o'qituvchingizga Yordam bo'limidan yozing.",
+  },
+];
+
 /** versionCode 12 — 1.2.4 ning 2-build'i (2026-12-01, Play'da bor), shuning uchun 1.3.0 = 13. */
 export const ANDROID_RELEASES: AppRelease[] = [
-  // 14 — 1.3.0 + push token aylanasi tuzatildi (server CPU 100%, 2026-12-06)
-  { versionCode: 14, versionName: '1.3.0', notes: NOTES_1_3_0 },
+  { versionCode: 14, versionName: '1.4.0', notes: NOTES_1_4_0 },
   { versionCode: 13, versionName: '1.3.0', notes: NOTES_1_3_0 },
   { versionCode: 12, versionName: '1.2.4', notes: NOTES_1_2_4 },
   { versionCode: 11, versionName: '1.2.4', notes: NOTES_1_2_4 },

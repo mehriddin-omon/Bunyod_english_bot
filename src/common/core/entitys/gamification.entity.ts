@@ -43,6 +43,30 @@ export class UserGamification extends BaseEntity {
 
   @Column({ type: 'timestamptz', name: 'week_snapshot_at', nullable: true })
   weekSnapshotAt: Date | null;
+
+  /**
+   * Yutuqlar birinchi marta baholangan payt (2026-12-12). NULL — yutuqlar ishga
+   * tushishidan oldingi o'quvchi: birinchi baholash jim (coinsiz) o'tadi.
+   * Faqat AchievementsService yozadi — entity orqali o'qilmaydi/yozilmaydi
+   * (aks holda eski nusxa `save()` qilinganda qiymat qaytib NULL bo'lardi).
+   */
+  @Column({ type: 'timestamptz', name: 'achievements_synced_at', nullable: true, default: () => 'now()', select: false, insert: false, update: false })
+  achievementsSyncedAt?: Date | null;
+
+  /**
+   * Do'konda sarflangan coin yig'indisi (2026-12-12). Hamyon = xp_total − coins_spent.
+   * Faqat ShopService xom SQL bilan yozadi — entity orqali o'qilmaydi/yozilmaydi
+   * (XpService eski nusxani `save()` qilganda qiymat ezilib ketmasin).
+   */
+  @Column({ type: 'int', name: 'coins_spent', default: 0, select: false, insert: false, update: false })
+  coinsSpent?: number;
+
+  /**
+   * Reyting kartasida ko'rinadigan faol effekt (2026-12-12), masalan `effect:snow`.
+   * Faqat ShopService.setShowcase xom SQL bilan yozadi (sotib olingani tekshiriladi).
+   */
+  @Column({ type: 'varchar', length: 64, name: 'showcase_effect', nullable: true, select: false, insert: false, update: false })
+  showcaseEffect?: string | null;
 }
 
 @Entity({ name: 'xp_transactions' })

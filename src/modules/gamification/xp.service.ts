@@ -21,6 +21,23 @@ import { XpSource } from 'src/common/utils/enum';
  */
 @Injectable()
 export class XpService {
+  /** Coin yozilganda / faollik belgilanganda chaqiriladi (yutuqlarni baholash uchun) */
+  private readonly listeners: ((userId: string, source: XpSource | null) => void)[] = [];
+
+  onActivity(fn: (userId: string, source: XpSource | null) => void) {
+    this.listeners.push(fn);
+  }
+
+  private emit(userId: string, source: XpSource | null) {
+    for (const fn of this.listeners) {
+      try {
+        fn(userId, source);
+      } catch {
+        /* tinglovchi xatosi mukofotni buzmasin */
+      }
+    }
+  }
+
   constructor(
     @InjectRepository(XpTransaction)
     private readonly xpRepo: Repository<XpTransaction>,
@@ -72,6 +89,7 @@ export class XpService {
     if (!inserted) return 0;
 
     await this.bumpTotals(input.userId, amount);
+    this.emit(input.userId, input.source);
     return amount;
   }
 
@@ -112,7 +130,10 @@ export class XpService {
 
     const insertedRows: { amount?: number | string }[] = Array.isArray(res.raw) ? res.raw : [];
     const total = insertedRows.reduce((sum, r) => sum + Number(r.amount ?? 0), 0);
-    if (total > 0) await this.bumpTotals(userId, total);
+    if (total > 0) {
+      await this.bumpTotals(userId, total);
+      this.emit(userId, rows[0].source);
+    }
     return total;
   }
 
@@ -182,6 +203,7 @@ export class XpService {
         await this.gamificationRepo.save(gamification);
       }
     });
+    this.emit(userId, null);
   }
 
   /** Shu manbadan foydalanuvchiga allaqachon XP berilganmi */

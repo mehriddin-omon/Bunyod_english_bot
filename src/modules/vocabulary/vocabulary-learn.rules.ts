@@ -1,0 +1,19 @@
+/**
+ * Lug'at o'qish oqimi qoidalari (bo'lak, takror, o'sish nuqtalari).
+ * Alohida faylda (2026-12-09): vocabulary.service ham shuni ishlatadi — learn service'dan import qilsa
+ * comments.service → vocabulary.service → learn.service → comments.service aylanasi hosil bo'lib,
+ * Nest bog'liqlikni topa olmaydi.
+ */
+export const LEARN_RULES = {
+  chunkSize: 10,
+  /** shundan kam qoldiq oldingi bo'lakka qo'shiladi */
+  chunkMinTail: 5,
+  /** «O'sish nuqtalari» ga tushish uchun xatolar soni */
+  growthMinWrong: 2,
+  reviewDailyMax: 30,
+  reviewNewMax: 10,
+  /** Lenta ichida tez tekshiruv har shuncha kartadan keyin (ilova uchun) */
+  quickCheckEvery: 6,
+  /** O'zbekiston vaqti (UTC+5) — "bugun" chegarasi */
+  tzOffsetMin: 300,
+} as const;

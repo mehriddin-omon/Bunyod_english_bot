@@ -152,6 +152,7 @@ export class OnlineLessonsService {
         durationMin: dto.durationMin,
         audience,
         scheduleId: dto.scheduleId ?? null,
+        bannerUrl: dto.bannerUrl?.trim() || null,
         zoomMeetingId,
         zoomUuid,
         joinUrl,
@@ -194,6 +195,7 @@ export class OnlineLessonsService {
     const prevStart = new Date(lesson.startsAt).getTime();
     const prevDuration = lesson.durationMin;
     if (dto.topic !== undefined) lesson.topic = dto.topic.trim();
+    if (dto.bannerUrl !== undefined) lesson.bannerUrl = dto.bannerUrl?.trim() || null;
     if (dto.startsAt !== undefined) {
       const s = new Date(dto.startsAt);
       if (Number.isNaN(s.getTime())) throw new BadRequestException("Sana noto'g'ri");
@@ -485,7 +487,7 @@ export class OnlineLessonsService {
   async studentList(userId: string, tab: string) {
     const past = tab === 'past';
     const rows: any[] = await this.ds.query(
-      `SELECT l.id, l.topic, l.starts_at, l.duration_min, l.status, l.started_at,
+      `SELECT l.id, l.topic, l.starts_at, l.duration_min, l.status, l.started_at, l.banner_url,
               u.first_name AS t_first, u.last_name AS t_last, u.avatar_url AS t_avatar
          FROM online_lesson_invitees i
          JOIN online_lessons l ON l.id = i.lesson_id
@@ -506,7 +508,7 @@ export class OnlineLessonsService {
   /** Bosh sahifa kartasi: hozir qo'shilish mumkin bo'lgan eng yaqin dars (yo'q — null) */
   async studentLive(userId: string) {
     const rows: any[] = await this.ds.query(
-      `SELECT l.id, l.topic, l.starts_at, l.duration_min, l.status, l.started_at,
+      `SELECT l.id, l.topic, l.starts_at, l.duration_min, l.status, l.started_at, l.banner_url,
               u.first_name AS t_first, u.last_name AS t_last, u.avatar_url AS t_avatar
          FROM online_lesson_invitees i
          JOIN online_lessons l ON l.id = i.lesson_id
@@ -524,7 +526,7 @@ export class OnlineLessonsService {
 
   async studentLesson(id: string, userId: string) {
     const rows: any[] = await this.ds.query(
-      `SELECT l.id, l.topic, l.starts_at, l.duration_min, l.status, l.started_at,
+      `SELECT l.id, l.topic, l.starts_at, l.duration_min, l.status, l.started_at, l.banner_url,
               u.first_name AS t_first, u.last_name AS t_last, u.avatar_url AS t_avatar
          FROM online_lesson_invitees i
          JOIN online_lessons l ON l.id = i.lesson_id
@@ -661,6 +663,7 @@ export class OnlineLessonsService {
       canJoin,
       joinOpensAt: opensAt,
       teacher: { firstName: r.t_first, lastName: r.t_last, avatarUrl: r.t_avatar ?? null },
+      bannerUrl: r.banner_url ?? null,
     };
   }
 
@@ -717,6 +720,7 @@ export class OnlineLessonsService {
         reminders: l.reminders,
         recordingVisibility: l.recordingVisibility,
         scheduleId: l.scheduleId,
+        bannerUrl: l.bannerUrl ?? null,
         recording: rec
           ? {
               id: rec.id,

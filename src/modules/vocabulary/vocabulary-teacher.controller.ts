@@ -1,10 +1,10 @@
-import { Controller, Post, Get, Patch, Put, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Post, Get, Patch, Put, Delete, Body, Param, Query, UseGuards, ParseUUIDPipe } from '@nestjs/common';
 import { VocabularyService } from './vocabulary.service';
 import { GuardService } from 'src/common/guard/jwt/jwt-auth.guard';
 import { RolesGuard } from 'src/common/guard/roles.guard';
 import { Roles } from 'src/common/decorators/roles.decorator';
 import { Role } from 'src/common/utils/enum';
-import { CreateWordDto, UpdateWordDto, CreatePairDto, UpsertExamplesDto, ReplaceLessonVocabularyDto } from './dto';
+import { UpdateWordDto, MeaningInputDto, UpsertExamplesDto, ReplaceLessonVocabularyDto } from './dto';
 
 @Controller('vocabulary')
 @UseGuards(GuardService, RolesGuard)
@@ -16,11 +16,6 @@ export class VocabularyTeacherController {
 
   // ─── Words ─────────────────────────────────────────────────────────────────
 
-  @Post('words')
-  createWord(@Body() body: CreateWordDto) {
-    return this.vocabularyService.createWord(body);
-  }
-
   @Patch('words/:wordId')
   updateWord(@Param('wordId') wordId: string, @Body() body: UpdateWordDto) {
     return this.vocabularyService.updateWord(wordId, body);
@@ -28,9 +23,10 @@ export class VocabularyTeacherController {
 
   // ─── Pairs ─────────────────────────────────────────────────────────────────
 
-  @Post('pairs')
-  createPair(@Body() body: CreatePairDto) {
-    return this.vocabularyService.createPair(body);
+  /** Darsga bitta ma'no: so'z faol to'plamda bo'lsa unga yangi juftlik, bo'lmasa so'z ham yaratiladi */
+  @Post('lesson/:lessonId/meanings')
+  addMeaning(@Param('lessonId', ParseUUIDPipe) lessonId: string, @Body() body: MeaningInputDto) {
+    return this.vocabularyService.addMeaning(lessonId, body);
   }
 
   @Put('pairs/:pairId/examples')

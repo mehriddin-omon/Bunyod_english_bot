@@ -146,4 +146,8 @@ export class ManguMatch extends BaseEntity {
 
   @Column({ type: 'timestamptz', name: 'finished_at', nullable: true })
   finishedAt: Date | null;
+
+  /** Mangu 3.0: o'yin shu vaqtgacha tugashi kerak (kim tugatmasa, shu holatida hisoblanadi) */
+  @Column({ type: 'timestamptz', name: 'deadline_at', nullable: true })
+  deadlineAt: Date | null;
 }

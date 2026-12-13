@@ -26,6 +26,12 @@ export class HomeController {
     return this.homeService.getRating(req.user.sub);
   }
 
+  /** GET /home/activity — Profil: haftalik daqiqalar + Mangu statistikasi */
+  @Get('activity')
+  async getActivity(@Req() req: any) {
+    return this.homeService.getActivity(req.user.sub);
+  }
+
   /** GET /home/current-lesson */
   @Get('current-lesson')
   async getCurrentLesson(@Req() req: any) {

@@ -15,6 +15,10 @@ import { VocabularyCommentLike } from 'src/common/core/entitys/vocabulary-commen
 import { VocabularyCommentReport } from 'src/common/core/entitys/vocabulary-comment-report.entity';
 import { VocabularySaved } from 'src/common/core/entitys/vocabulary-saved.entity';
 import { VocabularyLentaState } from 'src/common/core/entitys/vocabulary-lenta-state.entity';
+import { VocabularyCategory } from 'src/common/core/entitys/vocabulary-category.entity';
+import { VocabularyMeaningLink } from 'src/common/core/entitys/vocabulary-meaning-link.entity';
+import { VocabularyCenterService } from './vocabulary-center.service';
+import { VocabularyCenterController } from './vocabulary-center.controller';
 import { VocabularyLearnService } from './vocabulary-learn.service';
 import { VocabularyLearnController } from './vocabulary-learn.controller';
 import { VocabularyCommentsService } from './vocabulary-comments.service';
@@ -59,15 +63,18 @@ import { LessonScoreModule } from 'src/common/services/lesson-score.module';
       VocabularyCommentReport,
       VocabularySaved,
       VocabularyLentaState,
+      VocabularyCategory,
+      VocabularyMeaningLink,
     ]),
   ],
-  providers: [VocabularyService, VocabularyCoinTestService, VocabularyCommentsService, VocabularyLearnService],
+  providers: [VocabularyService, VocabularyCoinTestService, VocabularyCommentsService, VocabularyLearnService, VocabularyCenterService],
   controllers: [
     VocabularyStudentController,
     VocabularyLearnController,
     VocabularyTeacherController,
     VocabularyCommentsController,
     VocabularyCommentsTeacherController,
+    VocabularyCenterController,
   ],
   exports: [VocabularyService, VocabularyCoinTestService, VocabularyCommentsService, VocabularyLearnService],
 })

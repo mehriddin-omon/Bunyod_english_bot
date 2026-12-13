@@ -6,6 +6,7 @@ import { Lesson } from 'src/common/core/entitys/lesson.entity';
 import { Unit } from 'src/common/core/entitys/unit.entity';
 import { UserGamification } from 'src/common/core/entitys/gamification.entity';
 import { DailyTracking } from 'src/common/core/entitys/daily-tracking.entity';
+import { countVocabMeanings } from 'src/modules/vocabulary/vocabulary-meta.util';
 import { UserVocabularyProgress } from 'src/common/core/entitys/user-vocabulary-progress.entity';
 import { LessonProgressStatus } from 'src/common/utils/enum';
 import { VocabStatus } from 'src/common/core/entitys/user-vocabulary-progress.entity';
@@ -198,12 +199,7 @@ export class ProgressService {
     const daily = await this.dailyRepo.findOne({ where: { userId, date: today } });
     const [totalLessons, learnedWords] = await Promise.all([
       this.lessonRepo.count(),
-      this.vocabProgressRepo.count({
-        where: [
-          { userId, status: VocabStatus.learning },
-          { userId, status: VocabStatus.mastered },
-        ],
-      }),
+      countVocabMeanings(this.vocabProgressRepo, userId, [VocabStatus.learning, VocabStatus.mastered]),
     ]);
     const avgScore = completed.length
       ? Math.round(completed.reduce((s, p) => s + (p.score ?? 0), 0) / completed.length)

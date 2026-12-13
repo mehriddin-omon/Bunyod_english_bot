@@ -14,6 +14,8 @@ import { XpService } from '../gamification/xp.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { VocabularyService } from './vocabulary.service';
 import { ApproveMeaningDto, CreateCommentDto } from './dto';
+import { commentKey } from './vocabulary-meta.util';
+export { commentKey } from './vocabulary-meta.util';
 
 /** Kuniga eng ko'pi bilan nechta izoh yozish mumkin */
 const DAILY_COMMENT_LIMIT = 20;
@@ -22,6 +24,8 @@ const PER_WORD_LIMIT = 2;
 /** Shuncha xabar kelsa izoh avtomatik yashiriladi (teacher ko'rib chiqadi) */
 const AUTO_HIDE_REPORTS = 3;
 const LIST_LIMIT = 100;
+/** Lenta rasmi ustiga chiqadigan izoh uchun kamida shuncha like (qadalgani — har doim) */
+const TOP_COMMENT_MIN_LIKES = 3;
 /** hech kimga tegishli bo'lmagan uuid — teacher ro'yxatida "men like bosganmi" so'rovi uchun */
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 
@@ -40,9 +44,6 @@ export interface KnownMeaning {
   key: string;
   lessonId: string | null;
 }
-
-/** Ma'no / so'z kaliti: kichik harf, ortiqcha bo'shliqlarsiz (SQL dagi `norm_key` bilan bir xil) */
-export const commentKey = (s: string): string => s.trim().toLowerCase().replace(/\s+/g, ' ');
 
 const SQL_KEY = (col: string) => `regexp_replace(lower(trim(${col})), '\\s+', ' ', 'g')`;
 
@@ -191,6 +192,49 @@ export class VocabularyCommentsService {
   }
 
   // ─── Talaba: o'qish ────────────────────────────────────────────────────────
+
+  /**
+   * Lenta kartasi rasmi ustidagi BITTA eng yaxshi izoh (2026-12-09): qadalgan yoki kamida
+   * `TOP_COMMENT_MIN_LIKES` like olgan, shu ma'noga yoki umumiy (yorliqsiz) yozilgan. Bitta so'rov.
+   * Kalit: `so'z|tarjima` (`meaningKey`). Test/takror ekranlarida ishlatilmaydi.
+   */
+  async topForCards(cards: { word: string; translation: string }[]) {
+    const out = new Map<string, { id: string; body: string; likeCount: number; author: { name: string; initials: string } }>();
+    const wordKeys = [...new Set(cards.map((c) => commentKey(c.word)).filter(Boolean))];
+    if (!wordKeys.length) return out;
+    const rows: VocabularyComment[] = await this.commentRepo
+      .createQueryBuilder('c')
+      .where('c.word_key IN (:...wordKeys)', { wordKeys })
+      .andWhere("c.status = 'active' AND c.kind <> 'meaning'")
+      .andWhere('(c.pinned = true OR c.like_count >= :min)', { min: TOP_COMMENT_MIN_LIKES })
+      .orderBy('c.pinned', 'DESC')
+      .addOrderBy('c.like_count', 'DESC')
+      .addOrderBy('c.created_at', 'DESC')
+      .limit(wordKeys.length * 6)
+      .getMany();
+    if (!rows.length) return out;
+    const users = await this.userRepo.find({ where: { id: In([...new Set(rows.map((r) => r.userId))]) } });
+    const userMap = new Map(users.map((u) => [u.id, u]));
+    for (const c of cards) {
+      const wk = commentKey(c.word);
+      const mk = commentKey(c.translation);
+      const key = `${wk}|${mk}`;
+      if (out.has(key)) continue;
+      // avval shu ma'noga yozilgani, bo'lmasa umumiysi
+      const hit =
+        rows.find((r) => r.wordKey === wk && r.meaningKey === mk) ?? rows.find((r) => r.wordKey === wk && !r.meaningKey);
+      if (!hit) continue;
+      const u = userMap.get(hit.userId);
+      out.set(key, {
+        id: hit.id,
+        body: hit.body,
+        likeCount: hit.likeCount,
+        author: { name: this.authorName(u), initials: this.initials(u) },
+      });
+    }
+    return out;
+  }
+
 
   /** Lug'at kartasi uchun: izohlar soni, eng yaxshi izoh va so'zning ma'nolari */
   async preview(userId: string, word: string) {
@@ -608,15 +652,11 @@ export class VocabularyCommentsService {
         .where(`v.lang = 'en' AND ${SQL_KEY('v.word')} = :key`, { key: c.wordKey })
         .orderBy('v.created_at', 'DESC')
         .getOne();
-      const en = await this.vocabulary.createWord({
+      const pair = await this.vocabulary.addMeaning(dto.lessonId ?? null, {
         word: c.wordText,
-        lang: 'en',
+        translation,
         ipa: existingEn?.ipa ?? undefined,
-        pos: existingEn?.pos ?? undefined,
-        lessonId: dto.lessonId,
       });
-      const uz = await this.vocabulary.createWord({ word: translation, lang: 'uz', lessonId: dto.lessonId });
-      const pair = await this.vocabulary.createPair({ vocabularyId: en.id, translationId: uz.id });
       c.meaningText = translation;
       c.meaningKey = key;
       c.pairId = pair.pairId;

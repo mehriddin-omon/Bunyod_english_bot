@@ -149,7 +149,9 @@ export class GamificationService {
       relations: ['achievement'],
     });
 
-    const allAchievements = await this.achievementRepo.find();
+    // Yutuqlar v2 (2026-12-12): har qator = seriya darajasi. Batafsil — GET /achievements/my
+    const allAchievements = (await this.achievementRepo.find({ where: { isActive: true }, order: { sortOrder: 'ASC' } }))
+      .filter((a) => a.seriesCode && (!a.isSecret || userAchievements.some((ua) => ua.achievementId === a.id)));
 
     const leagueIdx = this.leagueIndex(gamification.league);
     const xpInCurrentLevel = gamification.xpTotal % 100;
@@ -184,8 +186,13 @@ export class GamificationService {
         const earned = userAchievements.find((ua) => ua.achievementId === a.id);
         return {
           id: a.id,
+          code: a.code,
+          seriesCode: a.seriesCode,
+          tier: a.tier,
           title: a.title,
+          description: a.description,
           icon: a.icon,
+          coin: a.coinReward,
           unlocked: !!earned,
           unlockedAt: earned?.earnedAt ?? null,
         };

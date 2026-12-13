@@ -129,13 +129,16 @@ export class HomeService {
       const ids = [...reached];
       const [row] = ids.length
         ? await this.vocabRelationRepo.query(
-            `SELECT count(*)::int AS total,
-                    count(*) FILTER (WHERE uvp.status = 'learning')::int AS learning,
-                    count(*) FILTER (WHERE uvp.status = 'mastered')::int AS mastered,
-                    count(*) FILTER (WHERE uvp.next_review_at < $3)::int AS overdue,
-                    count(*) FILTER (WHERE uvp.created_at >= $4)::int AS weekly_new
+            // Bir ma'no bir necha darsda bo'lsa — bitta so'z (natija nusxalarda bir xil, 1792800000000)
+            `SELECT count(DISTINCT mk)::int AS total,
+                    count(DISTINCT mk) FILTER (WHERE uvp.status = 'learning')::int AS learning,
+                    count(DISTINCT mk) FILTER (WHERE uvp.status = 'mastered')::int AS mastered,
+                    count(DISTINCT mk) FILTER (WHERE uvp.next_review_at < $3)::int AS overdue,
+                    count(DISTINCT mk) FILTER (WHERE uvp.created_at >= $4)::int AS weekly_new
                FROM vocabulary_relations r
                JOIN vocabularys src ON src.id = r.vocabulary_id
+               JOIN vocabularys trg ON trg.id = r.translation_id
+               CROSS JOIN LATERAL (SELECT vocab_norm(src.word) || '|' || vocab_norm(trg.word) AS mk) k
                LEFT JOIN user_vocabulary_progress uvp ON uvp.pair_id = r.id AND uvp.user_id = $1
               WHERE src.lang = 'en'
                 AND src.lesson_id = ANY($2::uuid[])
@@ -363,5 +366,70 @@ export class HomeService {
         completed: listeningDone,
       },
     ];
+  }
+  /**
+   * GET /home/activity — Profil sahifasi uchun (2026-12-12):
+   *  - week: joriy hafta (Du..Ya) har kuni o'qilgan daqiqalar (`daily_tracking.minutes_spent`)
+   *  - weekMinutes: hafta jami
+   *  - mangu: bellashuvlar soni (tugagan, oxirigacha qolgan), 1-o'rinlar, Mangu'dan yutilgan coin
+   *
+   * Diqqat: `daily_tracking.date` UTC sanasi bilan yoziladi, shuning uchun hafta kunlari ham
+   * UTC sanasi bilan olinadi (yozuv bilan bir xil bo'lsin).
+   */
+  async getActivity(userId: string) {
+    const today = new Date();
+    const todayIso = today.toISOString().split('T')[0];
+    const dow = (today.getUTCDay() + 6) % 7; // Du=0 .. Ya=6
+    const monday = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - dow));
+    const days: string[] = [];
+    for (let k = 0; k < 7; k++) {
+      const d = new Date(monday);
+      d.setUTCDate(monday.getUTCDate() + k);
+      days.push(d.toISOString().split('T')[0]);
+    }
+
+    const rows = await this.dailyRepo
+      .createQueryBuilder('d')
+      .select(['d.date AS date', 'd.minutes_spent AS minutes'])
+      .where('d.user_id = :userId', { userId })
+      .andWhere('d.date BETWEEN :from AND :to', { from: days[0], to: days[6] })
+      .getRawMany<{ date: string | Date; minutes: number }>();
+    const byDate = new Map<string, number>();
+    for (const r of rows) {
+      const key = r.date instanceof Date ? r.date.toISOString().split('T')[0] : String(r.date).slice(0, 10);
+      byDate.set(key, Number(r.minutes) || 0);
+    }
+    const week = days.map((date) => ({
+      date,
+      minutes: byDate.get(date) ?? 0,
+      isToday: date === todayIso,
+      isFuture: date > todayIso,
+    }));
+    const weekMinutes = week.reduce((a, d) => a + d.minutes, 0);
+
+    const [m] = await this.dailyRepo.manager.query(
+      `SELECT
+         COUNT(*)::int AS played,
+         COUNT(*) FILTER (WHERE p.place = 1 AND p.score > 0)::int AS wins
+       FROM mangu_participants p
+       JOIN mangu_matches mm ON mm.id = p.match_id
+       WHERE p.user_id = $1 AND p.status = 'accepted' AND mm.status = 'finished'`,
+      [userId],
+    );
+    const [c] = await this.dailyRepo.manager.query(
+      `SELECT COALESCE(SUM(amount), 0)::int AS coins
+         FROM xp_transactions WHERE user_id = $1 AND source = 'mangu'`,
+      [userId],
+    );
+
+    return {
+      week,
+      weekMinutes,
+      mangu: {
+        played: m?.played ?? 0,
+        wins: m?.wins ?? 0,
+        coins: c?.coins ?? 0,
+      },
+    };
   }
 }

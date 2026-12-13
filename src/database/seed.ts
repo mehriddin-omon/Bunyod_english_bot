@@ -32,7 +32,6 @@ import {
   Role,
   LessonType,
   LessonStatus,
-  AchievementCondition,
   League,
   CefrLevel,
   PartOfSpeech,
@@ -555,33 +554,14 @@ async function seed() {
 
   const userRepo = ds.getRepository(User);
   const gamRepo = ds.getRepository(UserGamification);
-  const achRepo = ds.getRepository(Achievement);
   const unitRepo = ds.getRepository(Unit);
   const lessonRepo = ds.getRepository(Lesson);
   const groupRepo = ds.getRepository(Group);
   const scheduleRepo = ds.getRepository(Schedule);
   const vocabRepo = ds.getRepository(Vocabulary);
 
-  // ── 1. Achievements ─────────────────────────────────────────────────────────
-  const achDefs = [
-    { code: 'first_lesson', title: 'Birinchi dars', description: 'Birinchi darsni yakunladi', icon: '🎯', xpReward: 20, conditionType: AchievementCondition.lessons, conditionValue: 1 },
-    { code: 'streak_3', title: '3 kunlik ketma-ketlik', description: '3 kun ketma-ket o\'qidi', icon: '🔥', xpReward: 30, conditionType: AchievementCondition.streak, conditionValue: 3 },
-    { code: 'streak_7', title: '7 kunlik ketma-ketlik', description: '7 kun ketma-ket o\'qidi', icon: '⚡', xpReward: 70, conditionType: AchievementCondition.streak, conditionValue: 7 },
-    { code: 'streak_30', title: '30 kunlik ketma-ketlik', description: '30 kun ketma-ket o\'qidi', icon: '🏆', xpReward: 300, conditionType: AchievementCondition.streak, conditionValue: 30 },
-    { code: 'words_50', title: '50 ta so\'z', description: '50 ta so\'z o\'rgandi', icon: '📚', xpReward: 50, conditionType: AchievementCondition.vocabulary, conditionValue: 50 },
-    { code: 'words_100', title: '100 ta so\'z', description: '100 ta so\'z o\'rgandi', icon: '📖', xpReward: 100, conditionType: AchievementCondition.vocabulary, conditionValue: 100 },
-    { code: 'words_500', title: '500 ta so\'z', description: '500 ta so\'z o\'rgandi', icon: '🎓', xpReward: 500, conditionType: AchievementCondition.vocabulary, conditionValue: 500 },
-    { code: 'perfect_score', title: 'Mukammal ball', description: "100 ball to'pladi", icon: '⭐', xpReward: 100, conditionType: AchievementCondition.score, conditionValue: 100 },
-    { code: 'fast_learner', title: 'Tez o\'rganuvchi', description: '10 ta darsni yakunladi', icon: '🚀', xpReward: 80, conditionType: AchievementCondition.lessons, conditionValue: 10 },
-  ];
-
-  for (const def of achDefs) {
-    const existing = await achRepo.findOne({ where: { code: def.code } });
-    if (!existing) {
-      await achRepo.save(achRepo.create(def));
-    }
-  }
-  console.log('✅ Achievements: 9 ta yaratildi');
+  // ── 1. Achievements: katalog kodda (modules/achievements/achievements.catalog.ts),
+  //    server ishga tushganda AchievementsService o'zi sinxronlaydi (2026-12-12).
 
   // ── 2. Users ─────────────────────────────────────────────────────────────────
   const userDefs = [

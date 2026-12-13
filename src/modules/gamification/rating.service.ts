@@ -141,7 +141,7 @@ export class RatingService {
        week AS (
          SELECT x.user_id, SUM(x.amount)::int AS coins
            FROM xp_transactions x
-          WHERE x.created_at >= $3 AND x.user_id IN (SELECT id FROM members)
+          WHERE x.created_at >= $3 AND x.source <> 'achievement' AND x.user_id IN (SELECT id FROM members)
           GROUP BY x.user_id
        ),
        scored AS (
@@ -193,7 +193,7 @@ export class RatingService {
        week AS (
          SELECT x.user_id, SUM(x.amount)::int AS coins
            FROM xp_transactions x
-          WHERE x.created_at >= $2
+          WHERE x.created_at >= $2 AND x.source <> 'achievement'
           GROUP BY x.user_id
        ),
        scored AS (
@@ -253,7 +253,7 @@ export class RatingService {
               COALESCE(g.league, 'bronze') AS league,
               ${streakExpr('$4')}::int AS streak,
               (SELECT GREATEST(COALESCE(SUM(x.amount), 0), 0)::int FROM xp_transactions x
-                WHERE x.user_id = u.id AND x.created_at >= $2) AS week_coins
+                WHERE x.user_id = u.id AND x.created_at >= $2 AND x.source <> 'achievement') AS week_coins
          FROM users u
          LEFT JOIN user_gamification g ON g.user_id = u.id
         WHERE u.id = $1 AND ${studentFilter('$3')}`,
@@ -269,7 +269,7 @@ export class RatingService {
            SELECT gm.user_id, GREATEST(COALESCE(SUM(x.amount), 0), 0) AS c
              FROM group_members gm
              JOIN users u ON u.id = gm.user_id
-             LEFT JOIN xp_transactions x ON x.user_id = gm.user_id AND x.created_at >= $2
+             LEFT JOIN xp_transactions x ON x.user_id = gm.user_id AND x.created_at >= $2 AND x.source <> 'achievement'
             WHERE gm.group_id = $1 AND ${studentFilter('$4')}
             GROUP BY gm.user_id
          ) t WHERE t.c > $3`,
@@ -279,22 +279,50 @@ export class RatingService {
     }
 
     const [ach] = await this.groupRepo.query(
-      `SELECT (SELECT COUNT(*)::int FROM achievements) AS total,
-              (SELECT COUNT(*)::int FROM user_achievements WHERE user_id = $1) AS earned`,
+      `SELECT (SELECT COUNT(*)::int FROM achievements WHERE is_active AND series_code IS NOT NULL AND NOT is_secret) AS total,
+              (SELECT COUNT(*)::int FROM user_achievements ua JOIN achievements a ON a.id = ua.achievement_id
+                WHERE ua.user_id = $1 AND a.series_code IS NOT NULL) AS earned`,
       [targetId],
     );
     const recent: { title: string; icon: string | null }[] = await this.groupRepo.query(
-      `SELECT a.title, a.icon FROM user_achievements ua
+      `SELECT a.title, a.icon, a.tier FROM user_achievements ua
          JOIN achievements a ON a.id = ua.achievement_id
-        WHERE ua.user_id = $1 ORDER BY ua.earned_at DESC LIMIT 3`,
+        WHERE ua.user_id = $1 AND a.series_code IS NOT NULL ORDER BY ua.earned_at DESC LIMIT 3`,
       [targetId],
     );
+
+    // Reyting vitrinasi (2026-12-12): har seriyaning eng yuqori olingan darajasi — bitta so'rov
+    const medalRows: { series_code: string; tier: number; title: string; icon: string | null }[] =
+      await this.groupRepo.query(
+        `SELECT * FROM (
+           SELECT DISTINCT ON (a.series_code) a.series_code, a.tier, a.title, a.icon, a.sort_order
+             FROM user_achievements ua
+             JOIN achievements a ON a.id = ua.achievement_id
+            WHERE ua.user_id = $1 AND a.series_code IS NOT NULL AND a.is_active
+            ORDER BY a.series_code, a.tier DESC
+         ) t ORDER BY t.tier DESC, t.sort_order ASC`,
+        [targetId],
+      );
+    const medals = medalRows.map((r) => ({
+      seriesCode: r.series_code,
+      tier: Number(r.tier),
+      title: r.title,
+      icon: r.icon ?? 'star',
+    }));
+    // Faol effekt — faqat haligacha sotib olingan bo'lsa
+    const [sc] = await this.groupRepo.query(
+      `SELECT g.showcase_effect AS code FROM user_gamification g
+         JOIN shop_purchases p ON p.user_id = g.user_id AND p.item_code = g.showcase_effect
+        WHERE g.user_id = $1`,
+      [targetId],
+    );
+    const showcaseEffect: string | null = sc?.code ? String(sc.code).replace(/^effect:/, '') : null;
 
     let myWeekCoins: number | null = null;
     if (viewerId !== targetId) {
       const [mine] = await this.groupRepo.query(
         `SELECT GREATEST(COALESCE(SUM(amount), 0), 0)::int AS c FROM xp_transactions
-          WHERE user_id = $1 AND created_at >= $2`,
+          WHERE user_id = $1 AND created_at >= $2 AND source <> 'achievement'`,
         [viewerId, w.start],
       );
       myWeekCoins = Number(mine?.c ?? 0);
@@ -318,6 +346,8 @@ export class RatingService {
       level: Number(u.level),
       xpInLevel: totalCoins % 100,
       achievements: { earned: Number(ach?.earned ?? 0), total: Number(ach?.total ?? 0), recent },
+      medals,
+      showcaseEffect,
       isMe: viewerId === targetId,
       myWeekCoins,
     };
@@ -402,7 +432,7 @@ export class RatingService {
          week AS (
            SELECT x.user_id, SUM(x.amount)::int AS coins
              FROM xp_transactions x
-            WHERE x.created_at >= $2 AND x.created_at < $3 AND x.user_id IN (SELECT id FROM members)
+            WHERE x.created_at >= $2 AND x.created_at < $3 AND x.source <> 'achievement' AND x.user_id IN (SELECT id FROM members)
             GROUP BY x.user_id
          )
          SELECT m.id, m.league,

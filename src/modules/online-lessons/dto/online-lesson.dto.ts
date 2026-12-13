@@ -36,6 +36,12 @@ export class CreateOnlineLessonDto {
   @MaxLength(200)
   topic: string;
 
+  /** Webinar banneri — /upload orqali yuklangan rasm manzili (null — olib tashlash) */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  bannerUrl?: string | null;
+
   @IsISO8601()
   startsAt: string;
 

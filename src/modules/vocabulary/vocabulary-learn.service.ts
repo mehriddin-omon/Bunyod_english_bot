@@ -27,7 +27,11 @@ import {
   SRS_LONG_TERM_STEP,
   srsNextReview,
 } from './vocabulary-coin-test.service';
-import { commentKey } from './vocabulary-comments.service';
+import { commentKey, meaningKey, MEANING_KEY_SQL } from './vocabulary-meta.util';
+import { LEARN_RULES } from './vocabulary-learn.rules';
+import { VocabularyCommentsService } from './vocabulary-comments.service';
+import type { VocabCollocation } from 'src/common/core/entitys/vocabulary-relation.entity';
+import type { VocabLinkKind } from 'src/common/core/entitys/vocabulary-meaning-link.entity';
 
 /**
  * LUG'AT — YANGI O'QISH OQIMI (2026-11, foydalanuvchi qarori).
@@ -52,19 +56,7 @@ import { commentKey } from './vocabulary-comments.service';
  * Hamma so'rov faqat talaba YETIB KELGAN darslar va uning lug'at to'plami
  * (`vocab_visible`) bo'yicha.
  */
-export const LEARN_RULES = {
-  chunkSize: 10,
-  /** shundan kam qoldiq oldingi bo'lakka qo'shiladi */
-  chunkMinTail: 5,
-  /** «O'sish nuqtalari» ga tushish uchun xatolar soni */
-  growthMinWrong: 2,
-  reviewDailyMax: 30,
-  reviewNewMax: 10,
-  /** Lenta ichida tez tekshiruv har shuncha kartadan keyin (ilova uchun) */
-  quickCheckEvery: 6,
-  /** O'zbekiston vaqti (UTC+5) — "bugun" chegarasi */
-  tzOffsetMin: 300,
-} as const;
+export { LEARN_RULES };
 
 const DAY_MS = 86_400_000;
 
@@ -136,6 +128,41 @@ export interface LearnWord {
   nextReviewAt: string | null;
   /** Oxirgi urinish (ISO); hech ishlanmagan bo'lsa null */
   lastAttemptAt: string | null;
+  // ── 2026-12-09: bitta ma'no = bitta karta ──
+  collocations: VocabCollocation[];
+  /** Ma'noning to'plami (Sayohat…) — rasm ostida «Ko'rish ›» */
+  category: LearnCategory | null;
+  /**
+   * Shu so'zning o'quvchi YETIB KELGAN darslardagi boshqa ma'nolari — «Tanish so'z» qatori
+   * (book = band qilmoq kartasida «avval kitob deb o'rgangansiz · 1.2-dars ›»). Dars tartibida.
+   */
+  otherMeanings: LearnRef[];
+  /** Sinonim/antonim ma'nolar — faqat o'quvchi yetib kelgan darslardagilari */
+  links: (LearnRef & { kind: VocabLinkKind })[];
+  /** Rasm ustidagi bitta izoh (qadalgan yoki ≥3 like); test/takror ekranlarida ko'rsatilmaydi */
+  topComment: { id: string; body: string; likeCount: number; author: { name: string; initials: string } } | null;
+}
+
+export interface LearnCategory {
+  id: string;
+  name: string;
+  icon: string | null;
+  color: string | null;
+  imageUrl: string | null;
+}
+
+/** Boshqa kartaga havola (bog'langan ma'no) */
+export interface LearnRef {
+  pairId: string;
+  word: string;
+  translation: string;
+  ipa: string | null;
+  voiceFileId: string | null;
+  lessonId: string | null;
+  /** «1.2» — dars kodi */
+  lessonCode: string | null;
+  /** O'quvchining shu ma'nodagi to'g'ri javob foizi; ishlanmagan — null */
+  pct: number | null;
 }
 
 function lastAttemptIso(pr: UserVocabularyProgress | undefined): string | null {
@@ -166,6 +193,7 @@ export class VocabularyLearnService {
     private readonly lessonGating: LessonGatingService,
     private readonly xpService: XpService,
     private readonly coinTest: VocabularyCoinTestService,
+    private readonly comments: VocabularyCommentsService,
   ) {}
 
   // ─── Dars lug'ati (A/B/C) ──────────────────────────────────────────────────
@@ -454,7 +482,7 @@ export class VocabularyLearnService {
             relations: ['unit'],
           })
         : Promise.resolve([] as Lesson[]),
-      this.toWords(userId, pairs),
+      this.toWords(userId, pairs, 0, undefined, false),
     ]);
     return {
       lessons: lessons
@@ -899,6 +927,7 @@ export class VocabularyLearnService {
         .createQueryBuilder('p')
         .innerJoin(VocabularyRelation, 'r', 'r.id = p.pair_id')
         .innerJoin('r.vocabulary', 'src')
+        .innerJoin('r.translation', 'trg')
         .where('p.user_id = :userId', { userId })
         .andWhere('src.lang = :lang', { lang: 'en' })
         .andWhere('vocab_visible(:vsUser, src.lesson_id, src.set_no)', {
@@ -906,6 +935,13 @@ export class VocabularyLearnService {
         });
       if (reached) qb.andWhere(reached[0], reached[1]);
       return qb;
+    };
+
+    // Bir ma'no bir necha darsda bo'lsa — natija barcha nusxalarda bir xil (1792800000000 triggerlari),
+    // shuning uchun sanoq ma'no bo'yicha: book = kitob 1.1 va 1.2 da — 1 ta so'z
+    const countMeanings = async (qb: ReturnType<typeof progressQb>) => {
+      const r = await qb.select(`COUNT(DISTINCT ${MEANING_KEY_SQL()})::int`, 'n').getRawOne<{ n: number }>();
+      return Number(r?.n ?? 0);
     };
 
     const [due, doneToday, tomorrow, newDone, memoryRows] = await Promise.all([
@@ -917,21 +953,19 @@ export class VocabularyLearnService {
         .addOrderBy('p.nextReviewAt', 'ASC', 'NULLS FIRST')
         .select(['p.id', 'p.pairId', 'p.nextReviewAt'])
         .getMany(),
-      progressQb()
-        .andWhere('p.last_reviewed_at >= :todayStart', { todayStart })
-        .getCount(),
-      progressQb()
-        .andWhere(
+      countMeanings(progressQb().andWhere('p.last_reviewed_at >= :todayStart', { todayStart })),
+      countMeanings(
+        progressQb().andWhere(
           'p.next_review_at >= :tomorrowStart AND p.next_review_at < :dayAfter',
           { tomorrowStart, dayAfter },
-        )
-        .getCount(),
+        ),
+      ),
       this.newToday(userId, dayKey),
       // «So'zlaringiz xotirada»: SRS ga kirgan so'zlar pog'ona bo'yicha
       progressQb()
         .andWhere('(p.next_review_at IS NOT NULL OR p.srs_step > 0)')
         .select('p.srs_step', 'step')
-        .addSelect('COUNT(*)::int', 'cnt')
+        .addSelect(`COUNT(DISTINCT ${MEANING_KEY_SQL()})::int`, 'cnt')
         .groupBy('p.srs_step')
         .getRawMany<{ step: number; cnt: number }>(),
     ]);
@@ -939,10 +973,9 @@ export class VocabularyLearnService {
     for (const r of memoryRows)
       memory[Math.min(4, Math.max(0, Number(r.step)))] += Number(r.cnt);
 
-    const tomorrowReturning = await progressQb()
-      .andWhere('p.last_reviewed_at >= :todayStart', { todayStart })
-      .andWhere('p.srs_step = 0')
-      .getCount();
+    const tomorrowReturning = await countMeanings(
+      progressQb().andWhere('p.last_reviewed_at >= :todayStart', { todayStart }).andWhere('p.srs_step = 0'),
+    );
     const newLeft = Math.max(0, LEARN_RULES.reviewNewMax - newDone);
 
     // Yangi so'zlar: hali SRS ga kirmagan (takrorlanmagan, sanasi yo'q), mustahkam emas.
@@ -971,7 +1004,12 @@ export class VocabularyLearnService {
       .addOrderBy('src.orderIndex', 'ASC');
     if (reached) newQb.andWhere(reached[0], reached[1]);
     const [newAvailable, newPairs] = await Promise.all([
-      newQb.clone().getCount(),
+      newQb
+        .clone()
+        .orderBy()
+        .select(`COUNT(DISTINCT ${MEANING_KEY_SQL()})::int`, 'n')
+        .getRawOne<{ n: number }>()
+        .then((r) => Number(r?.n ?? 0)),
       newLeft > 0
         ? newQb.limit(newLeft).getMany()
         : Promise.resolve([] as VocabularyRelation[]),
@@ -979,12 +1017,6 @@ export class VocabularyLearnService {
 
     const overdue = due.filter(
       (d) => d.nextReviewAt && d.nextReviewAt < todayStart,
-    );
-    const dueToday = due.filter(
-      (d) =>
-        d.nextReviewAt &&
-        d.nextReviewAt >= todayStart &&
-        d.nextReviewAt < tomorrowStart,
     );
     const dueIds = due.map((d) => d.pairId);
     const duePairs = dueIds.length
@@ -1000,13 +1032,21 @@ export class VocabularyLearnService {
       pair: VocabularyRelation;
       kind: 'overdue' | 'due' | 'new';
     }[] = [];
+    // Bir ma'no — navbatda bir marta (birinchi uchragan nusxa: eng kechikkani)
+    const queued = new Set<string>();
+    const firstOfMeaning = (pair: VocabularyRelation) => {
+      const mk = meaningKey(pair.vocabulary.word, pair.translation.word);
+      if (queued.has(mk)) return false;
+      queued.add(mk);
+      return true;
+    };
     for (const id of dueIds) {
       const pair = dueMap.get(id);
-      if (pair)
+      if (pair && firstOfMeaning(pair))
         items.push({ pair, kind: overdueSet.has(id) ? 'overdue' : 'due' });
     }
     for (const pair of newPairs) {
-      items.push({ pair, kind: 'new' });
+      if (firstOfMeaning(pair)) items.push({ pair, kind: 'new' });
     }
 
     const dailyBudget = Math.max(0, LEARN_RULES.reviewDailyMax - doneToday);
@@ -1019,11 +1059,8 @@ export class VocabularyLearnService {
         remaining,
         done: doneToday,
         total: doneToday + remaining,
-        overdue: Math.min(overdue.length, remaining),
-        dueToday: Math.min(
-          dueToday.length,
-          Math.max(0, remaining - Math.min(overdue.length, remaining)),
-        ),
+        overdue: cappedItems.filter((i) => i.kind === 'overdue').length,
+        dueToday: cappedItems.filter((i) => i.kind === 'due').length,
         new: newCount,
         newAvailable,
         tomorrow:
@@ -1143,12 +1180,13 @@ export class VocabularyLearnService {
   /** Juftliklar: yetib kelgan darslar + o'quvchining lug'at to'plami, dars va so'z tartibida */
   private async loadPairs(
     userId: string,
-    f: { lessonId?: string; pairIds?: string[] },
+    f: { lessonId?: string; pairIds?: string[]; anyLesson?: boolean },
   ): Promise<VocabularyRelation[]> {
     const qb: SelectQueryBuilder<VocabularyRelation> = this.pairRepo
       .createQueryBuilder('r')
       .innerJoinAndSelect('r.vocabulary', 'src')
       .innerJoinAndSelect('r.translation', 'trg')
+      .leftJoinAndSelect('r.category', 'cat')
       .leftJoin('src.lesson', 'les')
       .where('src.lang = :lang', { lang: 'en' })
       .andWhere('vocab_visible(:vsUser, src.lesson_id, src.set_no)', {
@@ -1160,7 +1198,8 @@ export class VocabularyLearnService {
       if (!f.pairIds.length) return [];
       qb.andWhere('r.id IN (:...pairIds)', { pairIds: f.pairIds });
     }
-    const reached = await this.reachedSql(userId);
+    // To'plam lentasi: o'tilmagan darslardagi so'zlar ham ochiq (Mehriddin, 2026-12-09)
+    const reached = f.anyLesson ? null : await this.reachedSql(userId);
     if (reached) qb.andWhere(reached[0], reached[1]);
     return qb
       .orderBy('les.orderIndex', 'ASC')
@@ -1254,12 +1293,17 @@ export class VocabularyLearnService {
     });
   }
 
-  /** Juftliklarni ilova uchun so'z kartasiga aylantiradi (misol, holat, saqlangan, izohlar soni) */
+  /**
+   * Juftliklarni ilova kartasiga aylantiradi: misol, holat, saqlangan, izohlar soni.
+   * `rich` (standart) — yana to'plam, boshqa ma'nolar, sinonim/antonim va eng yaxshi izoh
+   * (har biri bitta so'rov); katta ro'yxatlarda (Lug'at qidiruvi) o'chiriladi.
+   */
   private async toWords(
     userId: string,
     pairs: VocabularyRelation[],
     start = 0,
     end?: number,
+    rich = true,
   ): Promise<LearnWord[]> {
     // dars ichidagi tartib raqami (bo'lak kesilishidan oldin)
     const indexInLesson = new Map<string, number>();
@@ -1274,26 +1318,22 @@ export class VocabularyLearnService {
     if (!list.length) return [];
     const ids = list.map((p) => p.id);
     const keys = [...new Set(list.map((p) => commentKey(p.vocabulary.word)))];
-    const [examples, progress, saved, comments] =
-      await Promise.all([
-        this.exampleRepo.find({
-          where: { pairId: In(ids) },
-          order: { orderIndex: 'ASC' },
-        }),
-        this.progressMap(userId, ids),
-        this.savedRepo.find({
-          where: { userId, pairId: In(ids) },
-          select: { pairId: true },
-        }),
-        this.commentRepo
-          .createQueryBuilder('c')
-          .select('c.word_key', 'key')
-          .addSelect('COUNT(*)::int', 'cnt')
-          .where('c.word_key IN (:...keys)', { keys })
-          .andWhere('c.status = :st', { st: 'active' })
-          .groupBy('c.word_key')
-          .getRawMany<{ key: string; cnt: number }>(),
-      ]);
+    const cards = list.map((p) => ({ word: p.vocabulary.word, translation: p.translation.word }));
+    const [examples, progress, saved, comments, refs, tops] = await Promise.all([
+      this.exampleRepo.find({ where: { pairId: In(ids) }, order: { orderIndex: 'ASC' } }),
+      this.progressMap(userId, ids),
+      this.savedRepo.find({ where: { userId, pairId: In(ids) }, select: { pairId: true } }),
+      this.commentRepo
+        .createQueryBuilder('c')
+        .select('c.word_key', 'key')
+        .addSelect('COUNT(*)::int', 'cnt')
+        .where('c.word_key IN (:...keys)', { keys })
+        .andWhere('c.status = :st', { st: 'active' })
+        .groupBy('c.word_key')
+        .getRawMany<{ key: string; cnt: number }>(),
+      rich ? this.meaningRefs(userId, cards) : null,
+      rich ? this.comments.topForCards(cards) : null,
+    ]);
     const exMap = new Map<string, VocabularyExample>();
     for (const e of examples) if (!exMap.has(e.pairId)) exMap.set(e.pairId, e);
     const savedSet = new Set(saved.map((s) => s.pairId));
@@ -1301,22 +1341,21 @@ export class VocabularyLearnService {
     return list.map((p) => {
       const pr = progress.get(p.id);
       const ex = exMap.get(p.id);
+      const mk = meaningKey(p.vocabulary.word, p.translation.word);
+      const c = p.category;
       return {
         pairId: p.id,
         word: p.vocabulary.word,
         translation: p.translation.word,
         ipa: p.vocabulary.ipa ?? null,
-        pos: p.vocabulary.pos ?? null,
-        imageUrl: p.vocabulary.imageUrl ?? null,
+        // turkum va rasm — ma'noniki, bo'lmasa so'zniki
+        pos: p.pos ?? p.vocabulary.pos ?? null,
+        imageUrl: p.imageUrl ?? p.vocabulary.imageUrl ?? null,
         voiceFileId: p.vocabulary.voiceFileId ?? null,
         lessonId: p.vocabulary.lessonId ?? null,
         index: indexInLesson.get(p.id) ?? 0,
         example: ex
-          ? {
-              englishText: ex.englishText,
-              uzbekText: ex.uzbekText ?? null,
-              highlightWord: ex.highlightWord ?? null,
-            }
+          ? { englishText: ex.englishText, uzbekText: ex.uzbekText ?? null, highlightWord: ex.highlightWord ?? null }
           : null,
         status: pr?.status ?? VocabStatus.new,
         seen: !!pr?.seenAt,
@@ -1325,17 +1364,169 @@ export class VocabularyLearnService {
         attempts: pr?.attempts ?? 0,
         wrongAttempts: pr?.wrongAttempts ?? 0,
         srsStep: pr?.srsStep ?? 0,
-        nextReviewAt: pr?.nextReviewAt
-          ? new Date(pr.nextReviewAt).toISOString()
-          : null,
-        // Barcha o'quvchilar bo'yicha urinishlar — `vocabulary_relations` da tayyor turadi
-        // (bumpPairStats har javobda yangilaydi). Ilgari har so'rovda user_vocabulary_progress
-        // BUTUNLAY o'qib SUM qilinardi (pair_id indeksi yo'q) — 2026-11-25 yuklamasining asosiy sababi.
+        nextReviewAt: pr?.nextReviewAt ? new Date(pr.nextReviewAt).toISOString() : null,
         // Eski yozuvlarda last_attempt_at yo'q — takror vaqti yoki yozuv yangilangan payt
         lastAttemptAt: lastAttemptIso(pr),
+        // Barcha o'quvchilar bo'yicha urinishlar — `vocabulary_relations` da tayyor turadi
+        // (bumpPairStats har javobda yangilaydi), user_vocabulary_progress SUM qilinmaydi.
         globalAttempts: Number(p.attempts ?? 0),
         globalWrongAttempts: Number(p.wrongAttempts ?? 0),
+        collocations: p.collocations ?? [],
+        category: c ? { id: c.id, name: c.name, icon: c.icon, color: c.color, imageUrl: c.imageUrl } : null,
+        otherMeanings: refs?.others.get(mk) ?? [],
+        links: refs?.links.get(mk) ?? [],
+        topComment: tops?.get(mk) ?? null,
       };
     });
+  }
+
+  /**
+   * Kartalar uchun boshqa ma'nolar va sinonim/antonim (2026-12-09). Faqat o'quvchiga KO'RINADIGAN
+   * ma'nolar: uning lug'at to'plami (`vocab_visible`) va yetib kelgan darslari — 3-darsdagi talaba
+   * 20-darsdagi ma'noni ko'rmaydi, 20-darsga yetgach takrorlashda hammasi ochiladi.
+   * Har ma'no kaliti bo'yicha eng oldingi dars nusxasi olinadi. Ikki so'rov (bog'lanishlar + ma'nolar).
+   */
+  private async meaningRefs(userId: string, cards: { word: string; translation: string }[]) {
+    const others = new Map<string, LearnRef[]>();
+    const links = new Map<string, (LearnRef & { kind: VocabLinkKind })[]>();
+    const selfKeys = [...new Set(cards.map((c) => meaningKey(c.word, c.translation)))];
+    const wordKeys = [...new Set(cards.map((c) => commentKey(c.word)))];
+    if (!selfKeys.length) return { others, links };
+
+    const linkRows: { a_key: string; b_key: string; kind: VocabLinkKind }[] = await this.pairRepo.manager.query(
+      `SELECT a_key, b_key, kind FROM vocabulary_meaning_links WHERE a_key = ANY($1::text[]) OR b_key = ANY($1::text[])`,
+      [selfKeys],
+    );
+    const linkKeys = [...new Set(linkRows.flatMap((l) => [l.a_key, l.b_key]))];
+    const reached = await this.lessonGating.getReachedLessonIds(userId);
+    if (reached && !reached.size) return { others, links };
+
+    const rows: any[] = await this.pairRepo.manager.query(
+      `SELECT DISTINCT ON (x.mk) x.* FROM (
+         SELECT ${MEANING_KEY_SQL()} AS mk, regexp_replace(lower(trim(src.word)), '\\s+', ' ', 'g') AS wk,
+                r.id AS pair_id, src.word, trg.word AS translation, src.ipa, src.voice_file_id, src.lesson_id,
+                CASE WHEN u.number IS NULL THEN l.order_index::text ELSE u.number::text || '.' || l.order_index::text END AS code,
+                u.number AS u_no, l.order_index AS l_no, src.order_index AS s_no,
+                uvp.attempts AS my_attempts, uvp.wrong_attempts AS my_wrong
+           FROM vocabulary_relations r
+           JOIN vocabularys src ON src.id = r.vocabulary_id AND src.lang = 'en'
+           JOIN vocabularys trg ON trg.id = r.translation_id
+           JOIN lessons l ON l.id = src.lesson_id
+           LEFT JOIN units u ON u.id = l.unit_id
+           LEFT JOIN user_vocabulary_progress uvp ON uvp.pair_id = r.id AND uvp.user_id = $1
+          WHERE vocab_visible($1, src.lesson_id, src.set_no)
+            AND ($4::uuid[] IS NULL OR src.lesson_id = ANY($4::uuid[]))
+            AND (regexp_replace(lower(trim(src.word)), '\\s+', ' ', 'g') = ANY($2::text[])
+                 OR ${MEANING_KEY_SQL()} = ANY($3::text[]))
+       ) x
+       ORDER BY x.mk, x.u_no NULLS LAST, x.l_no, x.s_no`,
+      [userId, wordKeys, linkKeys, reached ? [...reached] : null],
+    );
+    const refOf = (r: any): LearnRef => {
+      const att = Number(r.my_attempts ?? 0);
+      return {
+        pairId: r.pair_id,
+        word: r.word,
+        translation: r.translation,
+        ipa: r.ipa ?? null,
+        voiceFileId: r.voice_file_id ?? null,
+        lessonId: r.lesson_id ?? null,
+        lessonCode: r.code ?? null,
+        pct: att > 0 ? Math.round(((att - Number(r.my_wrong ?? 0)) / att) * 100) : null,
+      };
+    };
+    const byKey = new Map<string, any>(rows.map((r) => [r.mk, r]));
+    const order = (r: any) => [Number(r.u_no ?? 1e9), Number(r.l_no ?? 0), Number(r.s_no ?? 0)];
+    const cmp = (a: any, b: any) => {
+      const x = order(a), y = order(b);
+      return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+    };
+    for (const self of selfKeys) {
+      const wk = self.slice(0, self.indexOf('|'));
+      others.set(self, rows.filter((r) => r.wk === wk && r.mk !== self).sort(cmp).map(refOf));
+      const mine = linkRows
+        .filter((l) => l.a_key === self || l.b_key === self)
+        .map((l) => ({ kind: l.kind, r: byKey.get(l.a_key === self ? l.b_key : l.a_key) }))
+        .filter((l) => !!l.r)
+        .sort((a, b) => (a.kind === b.kind ? cmp(a.r, b.r) : a.kind === 'syn' ? -1 : 1));
+      links.set(self, mine.map((l) => ({ ...refOf(l.r), kind: l.kind })));
+    }
+    return { others, links };
+  }
+
+  // ─── To'plam sahifasi (YouTube Shorts kanali kabi) ─────────────────────────
+
+  /**
+   * GET /vocabulary/collections/:categoryId — to'plam boshi (belgi, nom, so'zlar soni, nechta darsdan,
+   * nechtasini bilasiz) va so'zlar to'ri. O'quvchi hali yetib kelmagan darsdagi so'zlar ham OCHIQ
+   * (Mehriddin, 2026-12-09) — `lessonCode` faqat ma'lumot uchun.
+   * Bir ma'no bir marta (eng oldingi dars nusxasi; o'quvchining o'z to'plamidagisi afzal).
+   */
+  async getCollection(userId: string, categoryId: string) {
+    const [cat] = await this.pairRepo.manager.query(
+      `SELECT id, name, icon, color, image_url FROM vocabulary_categories WHERE id = $1`,
+      [categoryId],
+    );
+    if (!cat) throw new NotFoundException("To'plam topilmadi");
+    const reached = await this.lessonGating.getReachedLessonIds(userId);
+    const rows: any[] = await this.pairRepo.manager.query(
+      `SELECT DISTINCT ON (x.mk) x.* FROM (
+         SELECT ${MEANING_KEY_SQL()} AS mk, r.id AS pair_id, src.word, trg.word AS translation,
+                COALESCE(r.image_url, src.image_url) AS image_url, src.lesson_id,
+                CASE WHEN u.number IS NULL THEN l.order_index::text ELSE u.number::text || '.' || l.order_index::text END AS code,
+                u.number AS u_no, l.order_index AS l_no, src.order_index AS s_no,
+                ($3::uuid[] IS NULL OR src.lesson_id = ANY($3::uuid[])) AS open,
+                uvp.status, uvp.attempts AS my_attempts, uvp.wrong_attempts AS my_wrong
+           FROM vocabulary_relations r
+           JOIN vocabularys src ON src.id = r.vocabulary_id AND src.lang = 'en'
+           JOIN vocabularys trg ON trg.id = r.translation_id
+           JOIN lessons l ON l.id = src.lesson_id
+           LEFT JOIN units u ON u.id = l.unit_id
+           LEFT JOIN user_vocabulary_progress uvp ON uvp.pair_id = r.id AND uvp.user_id = $1
+          WHERE r.category_id = $2 AND vocab_visible($1, src.lesson_id, src.set_no)
+       ) x
+       ORDER BY x.mk, x.open DESC, x.u_no NULLS LAST, x.l_no, x.s_no`,
+      [userId, categoryId, reached ? [...reached] : null],
+    );
+    rows.sort((a, b) => Number(a.u_no ?? 1e9) - Number(b.u_no ?? 1e9) || Number(a.l_no) - Number(b.l_no) || Number(a.s_no) - Number(b.s_no));
+    const items = rows.map((r) => {
+      const att = Number(r.my_attempts ?? 0);
+      const pct = att > 0 ? Math.round(((att - Number(r.my_wrong ?? 0)) / att) * 100) : null;
+      return {
+        pairId: r.pair_id,
+        word: r.word,
+        translation: r.translation,
+        imageUrl: r.image_url ?? null,
+        lessonCode: r.code ?? null,
+        status: (r.status as VocabStatus | null) ?? VocabStatus.new,
+        pct,
+        /** «Bilaman» — mustahkam yoki ≥80% */
+        known: r.status === VocabStatus.mastered || (pct !== null && att >= 2 && pct >= 80),
+        /** «Qiyin» — 2+ xato yoki <50% */
+        hard: Number(r.my_wrong ?? 0) >= LEARN_RULES.growthMinWrong || (pct !== null && pct < 50),
+      };
+    });
+    return {
+      category: { id: cat.id, name: cat.name, icon: cat.icon, color: cat.color, imageUrl: cat.image_url },
+      total: items.length,
+      lessons: new Set(rows.map((r) => r.lesson_id)).size,
+      known: items.filter((i) => i.known).length,
+      items,
+    };
+  }
+
+  /**
+   * GET /vocabulary/cards?ids= — bir nechta karta (bog'langan karta, To'plam lentasi).
+   * Faqat o'quvchiga ko'rinadigan juftliklar qaytadi (qolganlari tashlanadi), so'rovdagi tartibda.
+   */
+  async getCards(userId: string, pairIds: string[], categoryId?: string) {
+    const ids = [...new Set(pairIds)].slice(0, 100);
+    // To'plam lentasida — shu to'plamdagi so'zlar o'tilmagan darsdan bo'lsa ham ochiladi
+    const pairs = (
+      await this.loadPairs(userId, { pairIds: ids, anyLesson: !!categoryId })
+    ).filter((p) => !categoryId || p.categoryId === categoryId);
+    const pos = new Map(ids.map((id, i) => [id, i]));
+    pairs.sort((a, b) => (pos.get(a.id) ?? 0) - (pos.get(b.id) ?? 0));
+    return { words: await this.toWords(userId, pairs) };
   }
 }

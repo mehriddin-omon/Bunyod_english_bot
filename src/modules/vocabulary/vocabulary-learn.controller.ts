@@ -100,6 +100,25 @@ export class VocabularyLearnController {
     return this.learn.unsave(req.user.sub, pairId);
   }
 
+  // ─── Bog'langan karta va To'plam sahifasi (2026-12-09) ─────────────────
+
+  /**
+   * GET /vocabulary/cards?ids=a,b[&collection=<categoryId>] — bog'langan karta / To'plam lentasi.
+   * Odatda faqat yetib kelingan darslar; `collection` bilan — shu to'plamning barcha so'zlari.
+   */
+  @Get('cards')
+  cards(@Req() req: any, @Query('ids') ids?: string, @Query('collection') collection?: string) {
+    const list = (ids ?? '').split(',').map((s) => s.trim()).filter((s) => /^[0-9a-f-]{36}$/i.test(s));
+    const cat = collection && /^[0-9a-f-]{36}$/i.test(collection) ? collection : undefined;
+    return this.learn.getCards(req.user.sub, list, cat);
+  }
+
+  /** GET /vocabulary/collections/:categoryId — To'plam sahifasi (Shorts kanali kabi) */
+  @Get('collections/:categoryId')
+  collection(@Req() req: any, @Param('categoryId', ParseUUIDPipe) categoryId: string) {
+    return this.learn.getCollection(req.user.sub, categoryId);
+  }
+
   // ─── Shorts + mashq birlashtirilgan oqim ─────────────────────────────
 
   /** GET /vocabulary/shorts-feed — sortlangan, paginatsiyali so'zlar */

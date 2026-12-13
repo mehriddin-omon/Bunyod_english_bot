@@ -14,7 +14,10 @@ import { ScheduleModule } from './modules/schedule/schedule.module';
 import { AssignmentsModule } from './modules/assignments/assignments.module';
 import { MonitoringModule } from './modules/monitoring/monitoring.module';
 import { GamificationModule } from './modules/gamification/gamification.module';
+import { AchievementsModule } from './modules/achievements/achievements.module';
+import { ShopModule } from './modules/shop/shop.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import { SupportModule } from './modules/support/support.module';
 import { LessonsModule } from './modules/lessons/lessons.module';
 import { TeacherLessonsModule } from './modules/teacher-lessons/teacher-lessons.module';
 import { TeacherStudentsModule } from './modules/teacher-students/teacher-students.module';
@@ -77,6 +80,8 @@ import { TtsModule } from './modules/tts/tts.module';
     AssignmentsModule,
     MonitoringModule,
     GamificationModule,
+    AchievementsModule,
+    ShopModule,
     NotificationsModule,
     LessonsModule,
     TeacherLessonsModule,
@@ -89,6 +94,7 @@ import { TtsModule } from './modules/tts/tts.module';
     BroadcastsModule,
     OnlineLessonsModule,
     ChatModule,
+    SupportModule,
     SpeakingModule,
     WritingModule,
     PhrasesModule,

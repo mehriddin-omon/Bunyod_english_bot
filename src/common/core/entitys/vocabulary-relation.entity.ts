@@ -1,10 +1,19 @@
 import { Column, Entity, ManyToOne, JoinColumn, Index } from 'typeorm';
 import { BaseEntity } from './base.entity';
 import { Vocabulary } from './vocabulary.entity';
+import { VocabularyCategory } from './vocabulary-category.entity';
+import { PartOfSpeech } from 'src/common/utils/enum';
+
+/** Birga ishlatiladigan so'z (kollokatsiya): «make a decision» = «qaror qabul qilmoq» */
+export interface VocabCollocation {
+  en: string;
+  uz: string | null;
+}
 
 @Entity({ name: 'vocabulary_relations' })
 @Index('IDX_vocab_rel_vocabulary_id', ['vocabularyId'])
 @Index('IDX_vocab_rel_translation_id', ['translationId'])
+@Index('IDX_vocab_rel_category_id', ['categoryId'])
 export class VocabularyRelation extends BaseEntity {
   @Column({ type: 'uuid', name: 'vocabulary_id' })
   vocabularyId: string;
@@ -28,4 +37,26 @@ export class VocabularyRelation extends BaseEntity {
 
   @Column({ type: 'float', name: 'difficulty', default: 0 })
   difficulty: number;
+
+  // ── Ma'no darajasidagi ma'lumot (2026-12-09): bitta juftlik = bitta lenta kartasi ──────────
+  // ring = uzuk (ot, uzuk rasmi) / jiringlamoq (fe'l) — turkum va rasm ma'noniki, bo'sh bo'lsa so'zniki.
+
+  /** So'z turkumi shu ma'noda (bo'sh — `vocabulary.pos`) */
+  @Column({ type: 'varchar', name: 'pos', enum: PartOfSpeech, nullable: true })
+  pos: PartOfSpeech | null;
+
+  /** Shu ma'noning rasmi (bo'sh — `vocabulary.imageUrl`) */
+  @Column({ type: 'varchar', name: 'image_url', nullable: true })
+  imageUrl: string | null;
+
+  /** Kollokatsiyalar — birga ishlatiladigan so'zlar */
+  @Column({ type: 'jsonb', name: 'collocations', default: () => "'[]'" })
+  collocations: VocabCollocation[];
+
+  @Column({ type: 'uuid', name: 'category_id', nullable: true })
+  categoryId: string | null;
+
+  @ManyToOne(() => VocabularyCategory, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'category_id' })
+  category: VocabularyCategory | null;
 }

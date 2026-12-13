@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { loadStudentSkills, type SkillKey } from 'src/common/utils/student-skills';
+import { countVocabMeanings } from 'src/modules/vocabulary/vocabulary-meta.util';
 import { LessonProgress } from 'src/common/core/entitys/lesson-progress.entity';
 import { Lesson } from 'src/common/core/entitys/lesson.entity';
 import { Group } from 'src/common/core/entitys/group.entity';
@@ -165,6 +166,7 @@ export class StatisticsService {
     // ilova ichidagi grammatika/reading/listening `exercise_results` da — teacher panel bilan mos kelmasdi.
     // Ma'lumot yo'q ko'nikma — pct/level null (0 emas).
     const { skills: list } = await loadStudentSkills(this.ds, userId);
+    const weeklyDelta = await this.skillWeeklyDelta(userId, list);
     const pctOf = (k: SkillKey) => list.find((s) => s.key === k)?.pct ?? null;
     const skill = (k: SkillKey) => {
       const pct = pctOf(k);
@@ -173,13 +175,8 @@ export class StatisticsService {
 
     // Haqiqiy lug'at holati
     const [learnedWords, masteredWords] = await Promise.all([
-      this.vocabProgressRepo.count({
-        where: [
-          { userId, status: VocabStatus.learning },
-          { userId, status: VocabStatus.mastered },
-        ],
-      }),
-      this.vocabProgressRepo.count({ where: { userId, status: VocabStatus.mastered } }),
+      countVocabMeanings(this.vocabProgressRepo, userId, [VocabStatus.learning, VocabStatus.mastered]),
+      countVocabMeanings(this.vocabProgressRepo, userId, [VocabStatus.mastered]),
     ]);
     const retention = learnedWords ? Math.round((masteredWords / learnedWords) * 100) : 0;
 
@@ -212,7 +209,43 @@ export class StatisticsService {
       gamification: null,
       completed_lessons: completedCount,
       avg_score: avgScore,
+      /** Joriy hafta (dushanbadan) o'zgarishi, foiz punktida; o'tgan hafta ma'lumoti yo'q — null */
+      weekly_delta: weeklyDelta,
     };
+  }
+
+  /**
+   * Ko'nikmalar haftalik o'zgarishi (2026-12-12). Joriy hafta snapshoti yangilanadi (upsert),
+   * o'zgarish = joriy foiz − oldingi eng yaqin haftaning oxirgi foizi. Xato bo'lsa — hammasi null
+   * (ko'nikmalar kartasi baribir chiqadi, o'zgarish shunchaki ko'rinmaydi).
+   */
+  private async skillWeeklyDelta(userId: string, list: { key: string; pct: number | null }[]) {
+    const empty: Record<string, number | null> = Object.fromEntries(list.map((x) => [x.key, null]));
+    try {
+      const current: Record<string, number | null> = Object.fromEntries(list.map((x) => [x.key, x.pct]));
+      const week = `(date_trunc('week', now() AT TIME ZONE 'Asia/Tashkent'))::date`;
+      await this.ds.query(
+        `INSERT INTO skill_snapshots (user_id, week_start, skills, updated_at)
+         VALUES ($1, ${week}, $2::jsonb, now())
+         ON CONFLICT (user_id, week_start) DO UPDATE SET skills = EXCLUDED.skills, updated_at = now()`,
+        [userId, JSON.stringify(current)],
+      );
+      const [prev] = await this.ds.query(
+        `SELECT skills FROM skill_snapshots
+          WHERE user_id = $1 AND week_start < ${week}
+          ORDER BY week_start DESC LIMIT 1`,
+        [userId],
+      );
+      if (!prev?.skills) return empty;
+      const out: Record<string, number | null> = {};
+      for (const x of list) {
+        const before = prev.skills[x.key];
+        out[x.key] = x.pct != null && typeof before === 'number' ? Math.round(x.pct - before) : null;
+      }
+      return out;
+    } catch {
+      return empty;
+    }
   }
 
   async updateProgress(userId: string, lessonId: string, data: Partial<LessonProgress>) {

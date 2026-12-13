@@ -13,6 +13,7 @@ import { ensureQuizEnum } from './database/ensure-quiz-enum';
 import { ensureStudentAnswersMigrated } from './database/ensure-student-answers';
 import { ensureExercisesUnified } from './database/ensure-exercises-unified';
 import { ensureVocabSets } from './database/ensure-vocab-sets';
+import { ensureVocabMeaning } from './database/ensure-vocab-meaning';
 import { ensureExerciseTemplates } from './database/ensure-exercise-templates';
 // import { UUIDInterceptor } from 'src/infrastructure';
 
@@ -41,6 +42,8 @@ export default class Application {
     await ensureStudentAnswersMigrated();
     // lug'at to'plamlari: vocab_visible() funksiyasi va mixlash jadvali
     await ensureVocabSets();
+    // bir ma'no = bitta natija: vocab_meaning_key() va triggerlar (1792800000000)
+    await ensureVocabMeaning();
 
     app.useStaticAssets(uploadsDir, { prefix: '/uploads' });
     const environment = config.NODE_ENV || 'development';

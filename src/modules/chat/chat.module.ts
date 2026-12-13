@@ -23,5 +23,6 @@ import { ChatService } from './chat.service';
   ],
   providers: [ChatService, ChatGateway, ChatPresence, ChatBus],
   controllers: [ChatController, TeacherChatController],
+  exports: [ChatBus], // Mangu jonli holati shu kanal orqali
 })
 export class ChatModule {}

@@ -14,7 +14,7 @@ export interface AudienceSpec {
   includeGuests?: boolean;
 }
 
-export type NotificationActionType = 'list' | 'lesson' | 'online_lesson' | 'recording' | 'chat' | 'url';
+export type NotificationActionType = 'list' | 'lesson' | 'online_lesson' | 'recording' | 'chat' | 'url' | 'mangu' | 'support';
 
 /** Bildirishnoma bosilganda ilovada nima ochiladi */
 export interface NotificationAction {
