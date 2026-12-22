@@ -15,6 +15,7 @@ import {
 import { XpSource } from 'src/common/utils/enum';
 import { XpService } from '../gamification/xp.service';
 import { LessonScoreService } from 'src/common/services/lesson-score.service';
+import { VocabAnswerService } from './memory/vocab-answer.service';
 
 /**
  * LUG'AT COINLI SINOVI — QOIDALAR (2026-11, foydalanuvchi qarori).
@@ -57,16 +58,7 @@ export const COIN_TEST_RULES = {
   staleAfterSec: 40,
 } as const;
 
-/** SRS oraliqlari (kun): pog'ona 0 → 1, 1 → 3, 2 → 7, 3 → 30; 4 — uzoq muddat */
-export const SRS_DAYS = [1, 3, 7, 30] as const;
-export const SRS_LONG_TERM_STEP = SRS_DAYS.length;
-const DAY_MS = 86_400_000;
-
-/** Pog'onaga qarab keyingi takror sanasi (uzoq muddatda null) */
-export function srsNextReview(step: number, now: Date): Date | null {
-  if (step >= SRS_LONG_TERM_STEP) return null;
-  return new Date(now.getTime() + SRS_DAYS[Math.max(0, step)] * DAY_MS);
-}
+// (2026-12-20) SRS_DAYS / srsNextReview olib tashlandi — takror sanasi FSRS dan (memory/vocab-memory.ts).
 
 /** So'z nechinchi marta so'ralayotganiga qarab coin */
 export function perWordCoin(wordAttempt: number): number {
@@ -206,6 +198,8 @@ export class VocabularyCoinTestService {
 
     @InjectRepository(UserVocabularyProgress)
     private readonly progressRepo: Repository<UserVocabularyProgress>,
+
+    private readonly answers: VocabAnswerService,
 
     @InjectRepository(VocabularyPracticeLog)
     private readonly logRepo: Repository<VocabularyPracticeLog>,
@@ -558,51 +552,13 @@ export class VocabularyCoinTestService {
       coinsPenalty = -applied;
     }
 
-    // ── So'z holatlari: faqat shu sinov "mustahkam" beradi
-    const pairIds = test.cards.map((c) => c.pairId);
-    const [pairs, progressList] = await Promise.all([
-      this.pairRepo.find({ where: { id: In(pairIds) } }),
-      this.progressRepo.find({ where: { userId: test.userId, pairId: In(pairIds) } }),
-    ]);
-    const pairMap = new Map(pairs.map((p) => [p.id, p]));
-    const progressMap = new Map(progressList.map((p) => [p.pairId, p]));
-
-    const updatedProgress: UserVocabularyProgress[] = [];
-    const updatedPairs: VocabularyRelation[] = [];
-    const logs: VocabularyPracticeLog[] = [];
-
-    for (const card of test.cards) {
-      const pair = pairMap.get(card.pairId);
-      if (!pair) continue;
-      const correct = card.correct === true;
-
-      let progress = progressMap.get(card.pairId);
-      if (!progress) {
-        progress = this.progressRepo.create({
-          userId: test.userId, pairId: card.pairId, status: VocabStatus.new, attempts: 0, wrongAttempts: 0, srsStep: 0,
-        });
-      }
-      progress.attempts += 1;
-      progress.lastAttemptAt = new Date();
-      if (!correct) progress.wrongAttempts += 1;
-      // SRS: to'g'ri → kamida 2-pog'ona (+7 kun), xato → 0 (+1 kun)
-      if (correct) {
-        progress.srsStep = Math.max(progress.srsStep ?? 0, 2);
-      } else {
-        progress.srsStep = 0;
-        progress.growthCleared = false;
-      }
-      progress.nextReviewAt = srsNextReview(progress.srsStep, now);
-      progress.status = correct ? VocabStatus.mastered : VocabStatus.learning;
-      updatedProgress.push(progress);
-
-      pair.attempts += 1;
-      if (!correct) pair.wrongAttempts += 1;
-      pair.difficulty = pair.attempts > 0 ? pair.wrongAttempts / pair.attempts : 0;
-      updatedPairs.push(pair);
-
-      logs.push(this.logRepo.create({ sessionId: null, pairId: card.pairId, mode: card.mode ?? 'typing', correct }));
-    }
+    // ── So'z holatlari: faqat shu sinov "mustahkam" beradi (to'g'ri → mustahkam, xato → o'rganilmoqda).
+    // Yozish — yagona joy (VocabAnswerService): hisoblagichlar, FSRS (kuniga bitta baho), log, juftlik statistikasi.
+    await this.answers.record(
+      test.userId,
+      test.cards.map((card) => ({ pairId: card.pairId, correct: card.correct === true, mode: card.mode ?? 'typing' })),
+      { now, status: (_cur, correct) => (correct ? VocabStatus.mastered : VocabStatus.learning) },
+    );
 
     test.status = status;
     test.finishedAt = now;
@@ -618,9 +574,6 @@ export class VocabularyCoinTestService {
 
     await Promise.all([
       this.testRepo.save(test),
-      this.progressRepo.save(updatedProgress),
-      this.pairRepo.save(updatedPairs),
-      this.logRepo.save(logs),
     ]);
     await this.xpService.touchActivity(test.userId);
     // Mustahkam so'zlar o'zgardi → «Lug'at» foizi va dars balli

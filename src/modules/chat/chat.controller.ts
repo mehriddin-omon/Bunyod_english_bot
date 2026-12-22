@@ -1,7 +1,7 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Injectable, Param, ParseUUIDPipe, Patch, PipeTransform, Post, Put, Query, Req } from '@nestjs/common';
 import { Roles } from 'src/common/decorators/roles.decorator';
 import { Role } from 'src/common/utils/enum';
-import { ChatService } from './chat.service';
+import { COMMUNITY_ID, ChatService } from './chat.service';
 import {
   BlockUserDto,
   ChatSettingsDto,
@@ -12,6 +12,15 @@ import {
   RestrictUserDto,
   SendMessageDto,
 } from './dto/chat.dto';
+
+/** Guruh id (uuid) yoki «EduStar hamjamiyati» uchun 'community' */
+@Injectable()
+class ChatIdPipe implements PipeTransform<string, string> {
+  transform(v: string) {
+    if (v === COMMUNITY_ID || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) return v;
+    throw new BadRequestException("Chat id noto'g'ri");
+  }
+}
 
 /**
  * Guruh chati (2026-11). Manzillar guruh ID si bo'yicha: har guruhga bitta chat.
@@ -48,7 +57,7 @@ export class ChatController {
 
   @Get(':groupId/messages')
   messages(
-    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Param('groupId', ChatIdPipe) groupId: string,
     @Req() req: any,
     @Query('before') before?: string,
     @Query('limit') limit?: string,
@@ -58,13 +67,13 @@ export class ChatController {
   }
 
   @Post(':groupId/messages')
-  send(@Param('groupId', ParseUUIDPipe) groupId: string, @Body() dto: SendMessageDto, @Req() req: any) {
+  send(@Param('groupId', ChatIdPipe) groupId: string, @Body() dto: SendMessageDto, @Req() req: any) {
     return this.chat.send(groupId, req.user, dto);
   }
 
   @Patch(':groupId/messages/:messageId')
   edit(
-    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Param('groupId', ChatIdPipe) groupId: string,
     @Param('messageId', ParseUUIDPipe) messageId: string,
     @Body() dto: EditMessageDto,
     @Req() req: any,
@@ -74,7 +83,7 @@ export class ChatController {
 
   @Delete(':groupId/messages/:messageId')
   remove(
-    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Param('groupId', ChatIdPipe) groupId: string,
     @Param('messageId', ParseUUIDPipe) messageId: string,
     @Req() req: any,
   ) {
@@ -83,7 +92,7 @@ export class ChatController {
 
   @Post(':groupId/messages/:messageId/report')
   report(
-    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Param('groupId', ChatIdPipe) groupId: string,
     @Param('messageId', ParseUUIDPipe) messageId: string,
     @Body() dto: ReportMessageDto,
     @Req() req: any,
@@ -92,12 +101,12 @@ export class ChatController {
   }
 
   @Put(':groupId/read')
-  read(@Param('groupId', ParseUUIDPipe) groupId: string, @Req() req: any) {
+  read(@Param('groupId', ChatIdPipe) groupId: string, @Req() req: any) {
     return this.chat.markRead(groupId, req.user);
   }
 
   @Get(':groupId/members')
-  members(@Param('groupId', ParseUUIDPipe) groupId: string, @Req() req: any) {
+  members(@Param('groupId', ChatIdPipe) groupId: string, @Req() req: any) {
     return this.chat.members(groupId, req.user);
   }
 }
@@ -110,23 +119,23 @@ export class TeacherChatController {
   constructor(private readonly chat: ChatService) {}
 
   @Put(':groupId/settings')
-  settings(@Param('groupId', ParseUUIDPipe) groupId: string, @Body() dto: ChatSettingsDto, @Req() req: any) {
+  settings(@Param('groupId', ChatIdPipe) groupId: string, @Body() dto: ChatSettingsDto, @Req() req: any) {
     return this.chat.updateSettings(groupId, req.user, dto);
   }
 
   @Put(':groupId/pin')
-  pin(@Param('groupId', ParseUUIDPipe) groupId: string, @Body() dto: PinMessageDto, @Req() req: any) {
+  pin(@Param('groupId', ChatIdPipe) groupId: string, @Body() dto: PinMessageDto, @Req() req: any) {
     return this.chat.pin(groupId, req.user, dto.messageId ?? null);
   }
 
   @Post(':groupId/restrictions')
-  restrict(@Param('groupId', ParseUUIDPipe) groupId: string, @Body() dto: RestrictUserDto, @Req() req: any) {
+  restrict(@Param('groupId', ChatIdPipe) groupId: string, @Body() dto: RestrictUserDto, @Req() req: any) {
     return this.chat.restrict(groupId, req.user, dto.userId, dto.hours);
   }
 
   @Delete(':groupId/restrictions/:userId')
   unrestrict(
-    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Param('groupId', ChatIdPipe) groupId: string,
     @Param('userId', ParseUUIDPipe) userId: string,
     @Req() req: any,
   ) {
@@ -134,13 +143,13 @@ export class TeacherChatController {
   }
 
   @Get(':groupId/reports')
-  reports(@Param('groupId', ParseUUIDPipe) groupId: string, @Req() req: any, @Query('status') status?: string) {
+  reports(@Param('groupId', ChatIdPipe) groupId: string, @Req() req: any, @Query('status') status?: string) {
     return this.chat.reports(groupId, req.user, status);
   }
 
   @Put(':groupId/reports/:reportId')
   resolveReport(
-    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Param('groupId', ChatIdPipe) groupId: string,
     @Param('reportId', ParseUUIDPipe) reportId: string,
     @Body() dto: ResolveReportDto,
     @Req() req: any,

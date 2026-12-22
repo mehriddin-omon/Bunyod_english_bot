@@ -53,6 +53,13 @@ export class Exercise extends BaseEntity {
   @Column({ type: 'jsonb', name: 'settings', nullable: true })
   settings: Record<string, any> | null;
 
+  /**
+   * (2026-12-19) 'draft' — faqat teacher panelda; 'published' — o'quvchiga chiqadi. Mavjud mashqlar 'published'.
+   * Universal muharrir ekrani bo'yicha `exercise_documents.status` bilan birga o'zgaradi.
+   */
+  @Column({ type: 'varchar', length: 16, name: 'status', default: 'published' })
+  status: 'draft' | 'published';
+
   @OneToMany(() => ExerciseItem, (i) => i.exercise, { cascade: true })
   items: ExerciseItem[];
 }

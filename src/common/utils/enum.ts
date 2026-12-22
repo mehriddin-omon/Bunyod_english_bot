@@ -138,6 +138,11 @@ export enum XpSource {
    * Hamyon va jami balansga qo'shiladi, HAFTALIK reyting/ligaga kirmaydi.
    */
   achievement = 'achievement',
+  /**
+   * PROFESSOR DINO — AI ovozli suhbat (2026-12-21): ≥ 5 daqiqa va ≥ 3 gap → +5, kuniga ko'pi bilan 3 ta suhbat.
+   * `reference_id` = suhbat idsi; `reference_key` = `ai:<sessionId>`.
+   */
+  ai_chat = 'ai_chat',
 }
 
 /** Yutuq metrikalari (2026-12-12) — `modules/achievements/achievements.catalog.ts` */

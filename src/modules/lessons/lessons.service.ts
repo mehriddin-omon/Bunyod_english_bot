@@ -19,6 +19,10 @@ import { grammarSectionScore } from 'src/common/utils/lesson-score';
 import { LessonProgressStatus, LessonStatus, Role, StudentAnswerBlockType, XpSource } from 'src/common/utils/enum';
 
 /** Dars-oldi ekranidagi bo'lim turlari (ilova tablari bilan bir xil) */
+/** Reading bloki bo'sh emas: matni bor yoki kamida bitta SAVOLLI mashqi bor (alias `b` = reading_contents) */
+const NON_EMPTY_READING_SQL =
+  "(btrim(b.text_content) <> '' OR EXISTS (SELECT 1 FROM exercises e JOIN exercise_items i ON i.exercise_id = e.id WHERE e.owner_block_id = b.id AND e.status = 'published'))";
+
 export type SectionType = 'grammar' | 'reading' | 'listening' | 'quiz' | 'vocabulary';
 
 /** Bir bo'limdagi statik mashqlar: nechtasi ishlangan va jami nechta */
@@ -75,6 +79,19 @@ function vocabularyRatio(
  * O'quvchi `GET /lessons/:id/blocks` keshi — modul darajasida, teacher tahriri (teacher-lessons `BlocksService`)
  * mashq saqlanganda shu darsni darhol o'chiradi (2026-11-28: «ko'zcha» va boshqa o'zgarishlar 20 s kutmasin).
  */
+/**
+ * Mashq «darajasi» (2026-12-19): `settings.level` — mashqni ko'rsatish uchun ilova qo'llashi kerak bo'lgan imkoniyatlar
+ * darajasi. 1 (yoki yo'q) — 1.4.0 ilova ham ko'rsatadi; 2 — 1.5.0 (jadval, ochiladigan ro'yxat, **ajratish**, savol audiosi…).
+ * Ilova `X-Ex-Level` sarlavhasini yuboradi; yubormagan (eski) ilovaga yuqori darajali mashq BERILMAYDI — buzilib chiqmasin.
+ */
+export const EX_LEVEL_MAX = 2;
+export function exLevelOf(header: unknown): number {
+  const n = Number.parseInt(String(header ?? ''), 10);
+  return Number.isFinite(n) && n >= 1 ? n : 1;
+}
+const levelOk = (settings: unknown, level: number) =>
+  (Number((settings as { level?: unknown } | null)?.level) || 1) <= level;
+
 export const LESSON_BLOCKS_CACHE = new Map<string, { data: unknown; expires: number }>();
 
 @Injectable()
@@ -120,13 +137,14 @@ export class LessonsService {
   ) { }
 
   /** Berilgan blok(lar) uchun exercises ni yagona formatda oladi (student output, quiz.md 5.3). */
-  private async exercisesFor(ownerType: StudentAnswerBlockType, ownerBlockId: string) {
+  private async exercisesFor(ownerType: StudentAnswerBlockType, ownerBlockId: string, level = 1) {
     const exercises = await this.exerciseRepo.find({
-      where: { ownerBlockType: ownerType, ownerBlockId },
+      // Qoralama (status 'draft') mashqlar o'quvchiga berilmaydi (2026-12-19)
+      where: { ownerBlockType: ownerType, ownerBlockId, status: 'published' },
       relations: ['items'],
       order: { orderIndex: 'ASC', createdAt: 'ASC' },
     });
-    return exercises.map((e) => ({
+    return exercises.filter((e) => levelOk(e.settings, level)).map((e) => ({
       id: e.id,
       type: e.exerciseType,
       title: e.title,
@@ -287,22 +305,22 @@ export class LessonsService {
     };
   }
 
-  async getReadingContent(lessonId: string) {
+  async getReadingContent(lessonId: string, level = 1) {
     const lesson = await this.lessonRepo.findOne({ where: { id: lessonId } });
     if (!lesson) throw new NotFoundException('Dars topilmadi');
     const readings = await this.readingRepo.find({ where: { lessonId }, order: { orderIndex: 'ASC' } });
     const content = await Promise.all(
-      readings.map(async (r) => ({ ...r, exercises: await this.exercisesFor(StudentAnswerBlockType.reading, r.id) })),
+      readings.map(async (r) => ({ ...r, exercises: await this.exercisesFor(StudentAnswerBlockType.reading, r.id, level) })),
     );
     return { lessonId, content };
   }
 
-  async getListeningContent(lessonId: string) {
+  async getListeningContent(lessonId: string, level = 1) {
     const lesson = await this.lessonRepo.findOne({ where: { id: lessonId } });
     if (!lesson) throw new NotFoundException('Dars topilmadi');
     const listenings = await this.listeningRepo.find({ where: { lessonId }, relations: ['transcripts'], order: { orderIndex: 'ASC' } });
     const content = await Promise.all(
-      listenings.map(async (l) => ({ ...l, exercises: await this.exercisesFor(StudentAnswerBlockType.listening, l.id) })),
+      listenings.map(async (l) => ({ ...l, exercises: await this.exercisesFor(StudentAnswerBlockType.listening, l.id, level) })),
     );
     return { lessonId, content };
   }
@@ -437,7 +455,8 @@ export class LessonsService {
     // bilan. Filtrsiz sanash so'z sonini 2 barobar ko'rsatadi.
     const entries: [keyof ReturnType<typeof blank>, Repository<any>, string?][] = [
       ['grammar', this.grammarRepo],
-      ['reading', this.readingRepo],
+      // Bo'sh reading bloki (matnsiz va mashqsiz — panelda «Mashq qo'shish»/«Word'dan» bosib bekor qilinganda qoladi) sanalmaydi
+      ['reading', this.readingRepo, NON_EMPTY_READING_SQL],
       ['listening', this.listeningRepo],
       ['quiz', this.quizRepo],
       ['vocabulary', this.vocabularyRepo, "b.lang = 'en' AND b.set_no = (SELECT l.vocab_set_no FROM lessons l WHERE l.id = b.lesson_id)"],
@@ -635,9 +654,15 @@ export class LessonsService {
       .map((v) => ({ id: v.id, orderIndex: v.orderIndex, ...mapLessonVideo(v) }));
   }
 
-  async getLessonBlocks(lessonId: string) {
+  /** Ilova darajasiga mos: yuqori darajali mashqlar olib tashlanadi (kesh umumiy, filtr — har so'rovda) */
+  private forLevel<T extends { exercises?: { settings: unknown }[] }>(blocks: T[], level: number): T[] {
+    if (level >= EX_LEVEL_MAX) return blocks;
+    return blocks.map((b) => (b.exercises ? { ...b, exercises: b.exercises.filter((e) => levelOk(e.settings, level)) } : b));
+  }
+
+  async getLessonBlocks(lessonId: string, level = 1) {
     const cached = this.blocksCache.get(lessonId);
-    if (cached && cached.expires > Date.now()) return cached.data;
+    if (cached && cached.expires > Date.now()) return this.forLevel(cached.data as { exercises?: { settings: unknown }[] }[], level);
 
     const lesson = await this.lessonRepo.findOne({ where: { id: lessonId } });
     if (!lesson) throw new NotFoundException('Dars topilmadi');
@@ -647,11 +672,13 @@ export class LessonsService {
       this.readingRepo.find({ where: { lessonId }, order: { orderIndex: 'ASC' } }),
       this.listeningRepo.find({ where: { lessonId }, relations: ['transcripts'], order: { orderIndex: 'ASC' } }),
       this.quizRepo.find({ where: { lessonId }, order: { orderIndex: 'ASC' } }),
-      this.exerciseRepo.find({ where: { lessonId }, relations: ['items'], order: { orderIndex: 'ASC', createdAt: 'ASC' } }),
+      this.exerciseRepo.find({ where: { lessonId, status: 'published' }, relations: ['items'], order: { orderIndex: 'ASC', createdAt: 'ASC' } }),
     ]);
 
     const exercisesByOwner = new Map<string, Exercise[]>();
     for (const ex of allExercises) {
+      // Savolsiz mashq (panelda qolip tanlanib, to'ldirilmay qolgan — 2026-12-19 gacha shunday yozilardi) o'quvchiga berilmaydi
+      if (!ex.items?.length) continue;
       const arr = exercisesByOwner.get(ex.ownerBlockId);
       if (arr) arr.push(ex);
       else exercisesByOwner.set(ex.ownerBlockId, [ex]);
@@ -675,7 +702,11 @@ export class LessonsService {
       layout: g.layout ?? null,
       exercises: exercisesForOwner(g.id),
     }));
-    const readingBlocks = readings.map((r) => ({
+    // Bo'sh reading bloki o'quvchiga berilmaydi — aks holda ilova (1.4.0 faqat 1-blokni ochadi) bo'sh sahifa ko'rsatadi
+    // va bo'lim hech qachon «bajarildi» bo'lmaydi (dars yakunlanmaydi). 2026-12-19, Bunyod 7-band.
+    const readingBlocks = readings
+      .filter((r) => !!r.textContent?.trim() || (exercisesByOwner.get(r.id)?.length ?? 0) > 0)
+      .map((r) => ({
       id: r.id,
       type: 'reading' as const,
       order: 0,
@@ -714,7 +745,7 @@ export class LessonsService {
 
     const result = all.map((b, i) => ({ ...b, order: i + 1 }));
     this.blocksCache.set(lessonId, { data: result, expires: Date.now() + this.BLOCKS_CACHE_TTL_MS });
-    return result;
+    return this.forLevel(result, level);
   }
 
   /** O'qituvchi kontentni tahrirlaganda shu darsning keshini darhol bekor qiladi. */
@@ -747,7 +778,7 @@ export class LessonsService {
     ] = await Promise.all([
       this.progressRepo.findOne({ where: { userId, lessonId } }),
       this.grammarRepo.count({ where: { lessonId } }),
-      this.readingRepo.count({ where: { lessonId } }),
+      this.readingRepo.createQueryBuilder('b').where('b.lessonId = :lessonId', { lessonId }).andWhere(NON_EMPTY_READING_SQL).getCount(),
       this.listeningRepo.count({ where: { lessonId } }),
       this.quizRepo.count({ where: { lessonId } }),
       this.exerciseProgressByLesson(userId, [lessonId]),
@@ -766,13 +797,13 @@ export class LessonsService {
            (SELECT COUNT(*)::int
               FROM exercises e
               JOIN grammar_contents g ON g.id = e.owner_block_id
-             WHERE e.owner_block_type = 'grammar' AND g.lesson_id = $2) AS tpl,
+             WHERE e.owner_block_type = 'grammar' AND g.lesson_id = $2 AND e.status = 'published') AS tpl,
            -- Test: savollar soni va o'quvchi javob bergani (har mashq alohida topshiriladi — 2026-12-01)
            (SELECT COUNT(*)::int
               FROM exercise_items ei
               JOIN exercises e ON e.id = ei.exercise_id
               JOIN quiz_contents qc ON qc.id = e.owner_block_id
-             WHERE e.owner_block_type = 'quiz' AND qc.lesson_id = $2
+             WHERE e.owner_block_type = 'quiz' AND qc.lesson_id = $2 AND e.status = 'published'
                AND COALESCE((ei.meta->>'example')::boolean, false) = false) AS quiz_total,
            (SELECT COUNT(*)::int
               FROM student_answers sa

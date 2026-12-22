@@ -1,10 +1,17 @@
 import { IsIn, IsObject, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class SendSupportMessageDto {
+  /** Rasm bilan yuborilsa bo'sh bo'lishi mumkin */
   @IsString()
-  @MinLength(1)
   @MaxLength(2000)
   body: string;
+
+  /** /upload/image orqali yuklangan rasm (skrinshot) */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  @Matches(/^\/uploads\/images\/[\w.-]+$/, { message: "Rasm manzili noto'g'ri" })
+  imageUrl?: string;
 
   @IsOptional()
   @IsIn(['lesson', 'homework', 'other'])
@@ -14,6 +21,11 @@ export class SendSupportMessageDto {
   @IsString()
   @MaxLength(200)
   context?: string;
+
+  /** Dars havolasi {lessonId, tab?, title?} — xizmat tekshiradi */
+  @IsOptional()
+  @IsObject()
+  contextRef?: { lessonId?: unknown; tab?: unknown; title?: unknown };
 }
 
 export class TeacherReplyDto {
@@ -53,4 +65,10 @@ export class UpdateFeedbackDto {
   @IsString()
   @MaxLength(2000)
   adminNote?: string;
+
+  /** Foydalanuvchiga javob — yuborilganda bildirishnoma bo'lib boradi */
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  reply?: string;
 }

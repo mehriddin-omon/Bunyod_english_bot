@@ -1,3 +1,4 @@
+import { ExerciseDocument } from 'src/common/core/entitys/exercise-document.entity';
 import { Injectable, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -46,6 +47,8 @@ interface AddExerciseDto {
   instructions?: string;
   exerciseType: string;
   settings?: Record<string, any> | null;
+  /** Universal muharrir qoralama ekrandan yaratsa — 'draft' (berilmasa 'published', eski oqim o'zgarmaydi) */
+  status?: 'draft' | 'published';
 }
 interface UpdateExerciseDto {
   title?: string;
@@ -137,6 +140,9 @@ export class BlocksService {
 
     @InjectRepository(Exercise)
     private readonly exerciseRepo: Repository<Exercise>,
+
+    @InjectRepository(ExerciseDocument)
+    private readonly docRepo: Repository<ExerciseDocument>,
 
     @InjectRepository(ExerciseItem)
     private readonly itemRepo: Repository<ExerciseItem>,
@@ -250,7 +256,8 @@ export class BlocksService {
     throw new NotFoundException('Blok topilmadi');
   }
 
-  private async requireOwner(lessonId: string, blockId: string) {
+  /** Blok shu darsnikimi (ExerciseDocumentsService ham ishlatadi) */
+  async requireOwner(lessonId: string, blockId: string) {
     const owner = await this.resolveOwner(blockId);
     if (owner.lessonId !== lessonId) throw new NotFoundException('Blok topilmadi');
     return owner;
@@ -264,6 +271,8 @@ export class BlocksService {
       exerciseType: e.exerciseType,
       settings: e.settings ?? null,
       orderIndex: e.orderIndex,
+      /** 'draft' — o'quvchiga chiqmaydi (2026-12-19) */
+      status: e.status ?? 'published',
       items: (e.items ?? [])
         .slice()
         .sort((a, b) => a.orderIndex - b.orderIndex)
@@ -291,12 +300,20 @@ export class BlocksService {
   }
 
   private async exerciseSummary(ownerType: StudentAnswerBlockType, blockId: string) {
-    const exercises = await this.exerciseRepo.find({
-      where: { ownerBlockType: ownerType, ownerBlockId: blockId },
-      relations: ['items'],
-      // Teng orderIndex bo'lsa (eski ma'lumotda takrorlar bor) — yaratilish tartibi: veb va ilova bir xil ko'rsatadi
-      order: { orderIndex: 'ASC', createdAt: 'ASC' },
-    });
+    const [exercises, docs] = await Promise.all([
+      this.exerciseRepo.find({
+        where: { ownerBlockType: ownerType, ownerBlockId: blockId },
+        relations: ['items'],
+        // Teng orderIndex bo'lsa (eski ma'lumotda takrorlar bor) — yaratilish tartibi: veb va ilova bir xil ko'rsatadi
+        order: { orderIndex: 'ASC', createdAt: 'ASC' },
+      }),
+      this.docRepo.find({ where: { blockId }, select: ['id', 'screen', 'title', 'status', 'synced', 'updatedAt'] }),
+    ]);
+    const screenOf = (e: Exercise) => {
+      const sc = (e.settings as { screen?: unknown } | null)?.screen;
+      return typeof sc === 'string' ? sc : null;
+    };
+    const screens = new Set(exercises.map(screenOf).filter(Boolean));
     return {
       exerciseCount: exercises.length,
       itemCount: exercises.reduce((sum, e) => sum + (e.items?.length ?? 0), 0),
@@ -318,6 +335,18 @@ export class BlocksService {
         hasAudio: !!(e.settings as { audioUrl?: unknown } | null)?.audioUrl,
         /** Reading ovozi: true/false — «Ovozlashtirish» holati; null — ovozlashtiriladigan matn yo'q (yoki Reading emas) */
         tts: BlocksService.ttsStateOf(e),
+        /** Tashqi holat (2026-12-19) va universal muharrir ekrani */
+        status: e.status ?? 'published',
+        screen: screenOf(e),
+      })),
+      /** Universal muharrir hujjatlari: holat/«chala» belgisi; `orphan` — hali mashqi yo'q (faqat hujjat) */
+      documents: docs.map((d) => ({
+        screen: d.screen,
+        title: d.title,
+        status: d.status,
+        synced: d.synced,
+        updatedAt: d.updatedAt,
+        orphan: !screens.has(d.screen),
       })),
     };
   }
@@ -955,6 +984,7 @@ export class BlocksService {
         instructions: dto.instructions ?? null,
         settings: asObject(dto.settings),
         orderIndex: count,
+        status: dto.status === 'draft' ? 'draft' : 'published',
       }),
     );
     if (owner.type === StudentAnswerBlockType.reading) this.voiceReadingInBackground(BlocksService.speechOf(ex, []));

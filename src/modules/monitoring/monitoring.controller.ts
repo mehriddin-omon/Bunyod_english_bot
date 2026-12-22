@@ -65,6 +65,17 @@ export class MonitoringController {
    * GET /monitoring/students/:studentId/lessons/:lessonId/verbs — 4-darsdagi «Noto'g'ri fe'llar»:
    * to'plam × bosqich natijalari, har fe'l bo'yicha xatolar, guruhda eng ko'p adashilgan fe'llar.
    */
+  @Get('students/:studentId/lessons/:lessonId/videos')
+  @Roles(Role.teacher, Role.subTeacher, Role.admin, Role.superAdmin)
+  async getStudentLessonVideos(
+    @Param('studentId', ParseUUIDPipe) studentId: string,
+    @Param('lessonId', ParseUUIDPipe) lessonId: string,
+    @Request() req: any,
+  ) {
+    return this.lessonDetail.getLessonVideos(studentId, lessonId, req.user);
+  }
+
+  /** GET /monitoring/students/:studentId/lessons/:lessonId/verbs */
   @Get('students/:studentId/lessons/:lessonId/verbs')
   @Roles(Role.teacher, Role.subTeacher, Role.admin, Role.superAdmin)
   async getStudentLessonVerbs(

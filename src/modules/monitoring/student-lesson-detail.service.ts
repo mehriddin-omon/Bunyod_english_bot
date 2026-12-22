@@ -1,6 +1,9 @@
+import { loadVideoViews } from '../lessons/lesson-video-views.service';
+import { VIDEO_WATCHED_PERCENT } from 'src/common/core/entitys/lesson-video-view.entity';
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { chunkRanges } from '../vocabulary/vocabulary-learn.service';
 import { COIN_TEST_RULES } from '../vocabulary/vocabulary-coin-test.service';
+import { wordMemory } from '../vocabulary/memory/vocab-memory';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { Role } from 'src/common/utils/enum';
@@ -145,7 +148,7 @@ export class StudentLessonDetailService {
       ),
       // question_id = exercise_items.id (eski polimorf idlar JOIN'dan o'tmaydi — ular endi yo'q)
       this.ds.query(
-        `SELECT sa.block_type, sa.block_id, sa.given_answer, sa.is_correct, sa.answered_at,
+        `SELECT sa.block_type, sa.block_id, sa.question_id, sa.given_answer, sa.is_correct, sa.answered_at,
                 ei.item_text, ei.correct_answer, ei.options,
                 e.id AS exercise_id, e.title AS exercise_title, e.exercise_type,
                 COALESCE(rc.title, lc.title, qc.title) AS block_title,
@@ -165,7 +168,7 @@ export class StudentLessonDetailService {
       // Qolip mashqlari urinishlari (template_attempts) — har mashq necha marta ishlangani va natijalari
       this.ds.query(
         `SELECT exercise_id, attempt_number::int AS n, percent::int AS percent,
-                correct_count::int AS correct, total_count::int AS total, answered_at AS at
+                correct_count::int AS correct, total_count::int AS total, answered_at AS at, answers
            FROM template_attempts
           WHERE user_id = $1 AND lesson_id = $2
           ORDER BY answered_at ASC, attempt_number ASC`,
@@ -239,7 +242,8 @@ export class StudentLessonDetailService {
                 COALESCE(uvp.attempts, 0)::int AS attempts,
                 COALESCE(uvp.wrong_attempts, 0)::int AS wrong,
                 (uvp.seen_at IS NOT NULL) AS seen,
-                COALESCE(uvp.growth_cleared, false) AS growth_cleared
+                COALESCE(uvp.growth_cleared, false) AS growth_cleared,
+                uvp.fsrs_stability, uvp.fsrs_last_at, uvp.fsrs_last_grade, uvp.next_review_at
            FROM vocabulary_relations r
            JOIN vocabularys src ON src.id = r.vocabulary_id AND src.lang = 'en'
            JOIN vocabularys trg ON trg.id = r.translation_id
@@ -309,9 +313,15 @@ export class StudentLessonDetailService {
         coins: done.reduce((sum: number, t: any) => sum + (t.coins ?? 0), 0),
       };
     });
-    const growth = words.filter(
-      (w: any) => w.wrong >= 2 && w.status !== 'mastered' && !w.growth_cleared,
-    ).length;
+    // Xotira (FSRS) — yagona qoida wordMemory; «O'sish nuqtalari» = «Qiyin»
+    const memOf = (w: any) =>
+      wordMemory({
+        fsrsStability: w.fsrs_stability != null ? Number(w.fsrs_stability) : null,
+        fsrsLastAt: w.fsrs_last_at ?? null,
+        fsrsLastGrade: w.fsrs_last_grade != null ? Number(w.fsrs_last_grade) : null,
+        nextReviewAt: w.next_review_at ?? null,
+      });
+    const growth = words.filter((w: any) => memOf(w).label === 'hard').length;
 
     return {
       total: words.length,
@@ -360,6 +370,8 @@ export class StudentLessonDetailService {
         attempts: w.attempts,
         wrong: Math.min(w.wrong, w.attempts),
         seen: !!w.seen,
+        /** mustahkamlik, yorliq, keyingi takror (2026-12-20) */
+        memory: memOf(w),
       })),
     };
   }
@@ -401,6 +413,12 @@ export class StudentLessonDetailService {
    * (exercise_results.items, `q = "<V1> · …"`), trenajyordagi takrorlashlar va shu o'quvchining
    * guruhida eng ko'p adashilgan fe'llar. Sheet'da alohida panel — o'z so'rovi va skeleti bilan.
    */
+  /** O'quvchi + dars: dars videolarini qancha ko'rgani (`lesson_video_views`, 85% — ko'rildi). Sheet'da alohida panel. */
+  async getLessonVideos(studentId: string, lessonId: string, viewer: Viewer) {
+    await this.assertVisible(studentId, viewer);
+    return { threshold: VIDEO_WATCHED_PERCENT, videos: await loadVideoViews(this.ds, studentId, lessonId) };
+  }
+
   async getLessonVerbs(studentId: string, lessonId: string, viewer: Viewer) {
     await this.assertVisible(studentId, viewer);
 
@@ -673,11 +691,36 @@ export class StudentLessonDetailService {
   // ── Reading / Listening / Test (bazadagi bloklar) ───────────────────────
 
   private buildBlocks(rows: any[], attemptRows: any[] = []) {
-    type TplAttempt = { n: number; percent: number; correct: number; total: number; at: string };
+    type TplAttempt = {
+      n: number;
+      percent: number;
+      correct: number;
+      total: number;
+      at: string;
+      /** Shu urinishdagi javoblar (2026-12-18 dan; eski urinishlarda null — faqat foiz) */
+      items: DetailItem[] | null;
+    };
+    // Savol matni / to'g'ri javob — o'quvchining so'nggi javob qatoridan (har javob berilgan savolda bor)
+    const itemRow = new Map<string, any>();
+    for (const r of rows) itemRow.set(r.question_id, r);
     const attemptsByEx = new Map<string, TplAttempt[]>();
     for (const a of attemptRows) {
       const list = attemptsByEx.get(a.exercise_id) ?? [];
-      list.push({ n: Number(a.n), percent: Number(a.percent), correct: Number(a.correct), total: Number(a.total), at: a.at });
+      const answers: { id: string; a: string; ok: boolean }[] | null = Array.isArray(a.answers) ? a.answers : null;
+      const items = answers
+        ? answers
+            .filter((x) => itemRow.has(x.id))
+            .sort((x, y) => (itemRow.get(x.id).item_order ?? 0) - (itemRow.get(y.id).item_order ?? 0))
+            .map((x) => this.formatAnswer({ ...itemRow.get(x.id), given_answer: x.a, is_correct: x.ok }))
+        : null;
+      list.push({
+        n: Number(a.n),
+        percent: Number(a.percent),
+        correct: Number(a.correct),
+        total: Number(a.total),
+        at: a.at,
+        items,
+      });
       attemptsByEx.set(a.exercise_id, list);
     }
     const blocks = new Map<

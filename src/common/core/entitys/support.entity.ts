@@ -12,6 +12,13 @@ import { User } from './user.entity';
  * `feedback_reports` — «Dasturchiga»: nosozlik xabari yoki taklif, admin panelida ko'riladi.
  */
 export type SupportTopic = 'lesson' | 'homework' | 'other';
+/** Dars havolasi: tab — 'grammar' | 'reading' | 'listening' | 'vocabulary' | 'test' */
+export interface SupportContextRef {
+  lessonId: string;
+  tab?: string;
+  title?: string;
+}
+
 export type SupportSenderRole = 'student' | 'teacher';
 
 @Entity({ name: 'support_messages' })
@@ -42,6 +49,14 @@ export class SupportMessage extends BaseEntity {
   /** Savol yuborilgan joy (masalan «5-dars · Grammar») — o'qituvchiga kontekst */
   @Column({ type: 'varchar', length: 200, nullable: true })
   context: string | null;
+
+  /** «Ustozga savol» qaysi dars/bo'limdan (2026-12-19) — ilova va panelda bosiladigan karta */
+  @Column({ type: 'jsonb', name: 'context_ref', nullable: true })
+  contextRef: SupportContextRef | null;
+
+  /** Biriktirilgan rasm (skrinshot) — /uploads/images/... (2026-12-18) */
+  @Column({ type: 'varchar', length: 500, name: 'image_url', nullable: true })
+  imageUrl: string | null;
 
   /** Qarshi tomon o'qigan vaqt */
   @Column({ type: 'timestamptz', name: 'read_at', nullable: true })
@@ -83,4 +98,11 @@ export class FeedbackReport extends BaseEntity {
 
   @Column({ type: 'timestamptz', name: 'resolved_at', nullable: true })
   resolvedAt: Date | null;
+
+  /** Admin javobi — foydalanuvchiga bildirishnoma bo'lib boradi (2026-12-18) */
+  @Column({ type: 'text', nullable: true })
+  reply: string | null;
+
+  @Column({ type: 'timestamptz', name: 'replied_at', nullable: true })
+  repliedAt: Date | null;
 }

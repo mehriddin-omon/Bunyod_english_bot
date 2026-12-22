@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { WritingStatus, WritingSubmission } from 'src/common/core/entitys/writing-submission.entity';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { QuizContent } from 'src/common/core/entitys/quiz-content.entity';
@@ -8,7 +9,7 @@ import { GrammarContent } from 'src/common/core/entitys/grammar-content.entity';
 import { Exercise } from 'src/common/core/entitys/exercise.entity';
 import { ExerciseItem, ExerciseOption } from 'src/common/core/entitys/exercise-item.entity';
 import { StudentAnswer } from 'src/common/core/entitys/student-answer.entity';
-import { TemplateAttempt } from 'src/common/core/entitys/template-attempt.entity';
+import { AttemptAnswer, TemplateAttempt } from 'src/common/core/entitys/template-attempt.entity';
 import { LessonProgress } from 'src/common/core/entitys/lesson-progress.entity';
 import { UserGamification } from 'src/common/core/entitys/gamification.entity';
 import { LessonScoreService } from 'src/common/services/lesson-score.service';
@@ -19,7 +20,7 @@ import {
   QuizExerciseType,
   StudentAnswerBlockType,
 } from 'src/common/utils/enum';
-import { gradeTemplateItem, isScoredItem, isTemplateSettings } from 'src/common/utils/exercise-templates';
+import { eq, gradeTemplateItem, isScoredItem, isTemplateSettings, norm } from 'src/common/utils/exercise-templates';
 
 export interface SubmittedAnswer {
   questionId: string;
@@ -32,15 +33,7 @@ export interface ItemResult {
   correctAnswer: string;
 }
 
-/** Javoblarni solishtirish uchun normalizatsiya */
-const norm = (s: string) =>
-  (s || '')
-    .toLowerCase()
-    .trim()
-    .replace(/[.?!]+$/, '')
-    .replace(/\s+/g, ' ')
-    .replace(/[’ʼ]/g, "'");
-const eq = (a?: string | null, b?: string | null) => norm(a ?? '') === norm(b ?? '');
+/** Javoblarni solishtirish — qolib baholash bilan bir xil normalizatsiya (exercise-templates norm/eq) */
 
 const SCORE_FIELD: Record<StudentAnswerBlockType, 'quizScore' | 'readingScore' | 'listeningScore' | 'grammarScore'> = {
   [StudentAnswerBlockType.quiz]: 'quizScore',
@@ -78,6 +71,9 @@ export class StudentAnswersService {
 
     @InjectRepository(TemplateAttempt)
     private readonly attemptRepo: Repository<TemplateAttempt>,
+
+    @InjectRepository(WritingSubmission)
+    private readonly writingRepo: Repository<WritingSubmission>,
 
     @InjectRepository(LessonProgress)
     private readonly progressRepo: Repository<LessonProgress>,
@@ -242,7 +238,8 @@ export class StudentAnswersService {
   ) {
     const blockType = await this.resolveOwner(lessonId, blockId);
     const exercises = await this.exerciseRepo.find({
-      where: { ownerBlockType: blockType, ownerBlockId: blockId },
+      // Qoralama mashqqa javob qabul qilinmaydi va foizga kirmaydi (2026-12-19)
+      where: { ownerBlockType: blockType, ownerBlockId: blockId, status: 'published' },
       relations: ['items'],
       order: { orderIndex: 'ASC', createdAt: 'ASC' },
     });
@@ -255,12 +252,12 @@ export class StudentAnswersService {
     /** Coin oladigan elementlar: qolip mashqining ballga kiruvchi savollari (shu so'rovda javob berilgan) */
     const coinIds = new Set<string>();
     /** Qolip mashqi urinishi: shu so'rovda javob kelgan mashqlar — ballga kiruvchi jami / to'g'ri */
-    const attemptsByEx = new Map<string, { total: number; correct: number; answered: number }>();
+    const attemptsByEx = new Map<string, { total: number; correct: number; answered: number; answers: AttemptAnswer[] }>();
 
     for (const ex of exercises) {
       // Eski format: translation ballga kirmaydi. Qolip: translation `grading: 'auto'` bo'lsa kiradi.
       const template = isTemplateSettings(ex.settings) ? ex.settings : null;
-      const att = { total: 0, correct: 0, answered: 0 };
+      const att = { total: 0, correct: 0, answered: 0, answers: [] as AttemptAnswer[] };
       for (const item of ex.items ?? []) {
         const scored = template
           ? isScoredItem(ex.exerciseType, template, item)
@@ -272,6 +269,7 @@ export class StudentAnswersService {
         const isCorrect = this.gradeItem(ex, item, ans);
         results.push({ questionId: item.id, isCorrect, correctAnswer: item.correctAnswer });
         rows.push({ questionId: item.id, givenAnswer: ans, isCorrect });
+        att.answers.push({ id: item.id, a: ans, ok: isCorrect });
         if (template && scored) coinIds.add(item.id);
         if (scored) {
           att.answered++;
@@ -294,6 +292,7 @@ export class StudentAnswersService {
     }
 
     await this.saveAnswers(userId, lessonId, blockType, blockId, rows);
+    await this.openAnswersToWriting(userId, lessonId, exercises, given);
     await this.recordAttempts(userId, lessonId, blockType, blockId, attemptsByEx);
 
     const coins = await this.awardTemplateCoins(userId, lessonId, rows, coinIds, firstTime);
@@ -322,6 +321,35 @@ export class StudentAnswersService {
   }
 
   /**
+   * «Ochiq javob» (settings.open, translation + grading manual) — javob o'qituvchining Writing tekshiruv navbatiga
+   * (writing_submissions, taskId NULL). Baholangan ish qayta yozilmaydi; kutilayotgan/qaytarilgan — yangilanadi.
+   */
+  private async openAnswersToWriting(userId: string, lessonId: string, exercises: Exercise[], given: Map<string, string>) {
+    for (const ex of exercises) {
+      const s = isTemplateSettings(ex.settings) ? ex.settings : null;
+      if (!s?.open || ex.exerciseType !== QuizExerciseType.translation) continue;
+      for (const item of ex.items ?? []) {
+        const text = (given.get(item.id) ?? '').trim();
+        if (!text) continue;
+        const existing = await this.writingRepo.findOne({ where: { userId, exerciseItemId: item.id } });
+        if (existing?.status === WritingStatus.graded) continue;
+        const row =
+          existing ??
+          this.writingRepo.create({ userId, lessonId, taskId: null, exerciseItemId: item.id, itemNo: 'ex', coins: 0, scores: {}, fixes: [] });
+        row.title = (ex.title || 'Ochiq javob').slice(0, 200);
+        row.prompt = item.itemText;
+        row.minWords = 0;
+        row.maxWords = Math.max(0, Math.min(5000, Number(s.open.words) || 0));
+        row.text = text.slice(0, 20000);
+        row.wordCount = text.split(/\s+/).filter(Boolean).length;
+        row.status = WritingStatus.pending;
+        row.submittedAt = new Date();
+        await this.writingRepo.save(row);
+      }
+    }
+  }
+
+  /**
    * Bo'lim foizi: darsdagi shu turdagi barcha bloklarning ballga kiruvchi savollari, o'quvchining SO'NGGI javoblari
    * bo'yicha (javob berilmagan savol — xato). Savol yo'q bo'lsa null.
    */
@@ -335,7 +363,7 @@ export class StudentAnswersService {
     const blocks = await repo.find({ where: { lessonId } as any, select: ['id'] as any });
     if (!blocks.length) return null;
     const exercises = await this.exerciseRepo.find({
-      where: { ownerBlockType: blockType, ownerBlockId: In(blocks.map((b) => b.id)) },
+      where: { ownerBlockType: blockType, ownerBlockId: In(blocks.map((b) => b.id)), status: 'published' },
       relations: ['items'],
     });
     const scoredIds: string[] = [];
@@ -365,7 +393,7 @@ export class StudentAnswersService {
     lessonId: string,
     blockType: StudentAnswerBlockType,
     blockId: string,
-    byEx: Map<string, { total: number; correct: number }>,
+    byEx: Map<string, { total: number; correct: number; answers: AttemptAnswer[] }>,
   ) {
     if (!byEx.size) return;
     try {
@@ -393,6 +421,7 @@ export class StudentAnswersService {
             totalCount: a.total,
             percent: Math.round((a.correct / a.total) * 100),
             answeredAt: now,
+            answers: a.answers,
           };
         }),
       );

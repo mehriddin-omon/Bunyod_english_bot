@@ -349,6 +349,25 @@ Table lesson_videos {
 
   indexes { lesson_id }
 }
+
+// Dars videosini ko'rish foizi (2026-12-22): o'quvchi + video = bitta qator, 85% — «ko'rildi». Dino va teacher o'qiydi
+Table lesson_video_views {
+  id           uuid [pk, default: `gen_random_uuid()`]
+  user_id      uuid [not null, ref: > users.id, note: 'ON DELETE CASCADE']
+  video_id     uuid [not null, ref: > lesson_videos.id, note: 'ON DELETE CASCADE']
+  lesson_id    uuid [not null, ref: > lessons.id, note: 'ON DELETE CASCADE']
+  watched_sec  int  [not null, default: 0, note: 'haqiqatda ko`rilgan soniyalar (sakrash sanalmaydi), faqat o`sadi']
+  duration_sec int  [not null, default: 0]
+  percent      int  [not null, default: 0]
+  completed_at timestamptz [note: 'percent >= 85 bo`lganda bir marta']
+  created_at   timestamptz [default: `now()`]
+  updated_at   timestamptz [default: `now()`]
+
+  indexes {
+    (user_id, video_id) [unique]
+    lesson_id
+  }
+}
 //✅
 Table listening_questions {
   id                  uuid   [pk, default: `gen_random_uuid()`]
@@ -969,4 +988,102 @@ Table tts_section_voices {
   section     varchar(30) [pk, note: 'vocabulary (keyin reading | listening | speaking)']
   voice_ref   uuid        [not null, ref: > tts_voices.id, note: 'ON DELETE RESTRICT — tanlangan ovozni o\'chirib bo\'lmaydi']
   updated_at  timestamptz [default: `now()`]
+}
+
+// (2026-12-21) PROFESSOR DINO — AI ovozli suhbat. Migratsiya 1794300000000-AddAiConversation. OVOZ FAYLI SAQLANMAYDI.
+Table ai_sessions {
+  id                uuid        [pk, default: `gen_random_uuid()`]
+  student_id        uuid        [not null, ref: > users.id, note: 'ON DELETE CASCADE']
+  mood              varchar(30) [not null, note: 'dostona | qatiy | hazilkash | sabrli | imtihonchi | rolli | motivator | talabchan']
+  topic_type        varchar(10) [not null, default: 'free', note: 'lesson | free']
+  lesson_id         uuid        [note: 'ON DELETE SET NULL']
+  scenario          varchar(30) [note: 'rolli: shop | airport | hotel | restaurant | doctor']
+  level             varchar(4)  [not null, default: 'A2']
+  voice_gender      varchar(10) [not null, default: 'male']
+  speed             numeric(3,2) [not null, default: 1]
+  translate         boolean     [not null, default: true]
+  correct_now       boolean     [not null, default: true]
+  planned_minutes   int         [not null, default: 10, note: 'suhbat shifti = bugungi qolgan kunlik vaqt (2026-12-22)']
+  started_at        timestamptz [not null, default: `now()`]
+  last_turn_at      timestamptz
+  ended_at          timestamptz
+  duration_sec      int         [not null, default: 0]
+  turns_count       int         [not null, default: 0]
+  active_sec        int         [not null, default: 0, note: "faol vaqt (gapirish + kutish + Dino ovozi), 2026-12-22"]
+  lesson_state      jsonb       [note: "bosqichli dars rejimi holati, 2026-12-22"]
+  student_words     int         [not null, default: 0]
+  score             int         [note: '0–100']
+  coins_awarded     int         [not null, default: 0]
+  summary           jsonb       [note: '{corrections, newWords, feedback}']
+  stt_seconds       numeric(10,2) [not null, default: 0]
+  tts_chars         int         [not null, default: 0]
+  input_tokens      int         [not null, default: 0]
+  output_tokens     int         [not null, default: 0]
+  cache_read_tokens int         [not null, default: 0]
+  est_cost_usd      numeric(10,5) [not null, default: 0]
+  ended_reason      varchar(20) [note: 'student | time_up | abandoned | safety_cap | dino']
+  created_at        timestamptz [default: `now()`]
+  updated_at        timestamptz [default: `now()`]
+
+  indexes {
+    (student_id, started_at)
+    started_at
+  }
+}
+
+Table ai_turns {
+  id             uuid        [pk, default: `gen_random_uuid()`]
+  session_id     uuid        [not null, ref: > ai_sessions.id, note: 'ON DELETE CASCADE']
+  idx            int         [not null]
+  role           varchar(10) [not null, note: 'student | dino']
+  text_en        text        [not null]
+  text_uz        text
+  corrections    jsonb
+  new_words      jsonb
+  meta           jsonb       [note: "izoh, so'z kartasi, bosqich (bosqichli dars), 2026-12-22"]
+  stt_ms         int
+  llm_ms         int
+  tts_ms         int
+  total_ms       int
+  audio_sec      numeric(8,2)
+  tts_chars      int         [not null, default: 0]
+  input_tokens   int         [not null, default: 0]
+  output_tokens  int         [not null, default: 0]
+  refusal        boolean     [not null, default: false]
+  created_at     timestamptz [default: `now()`]
+
+  indexes {
+    (session_id, idx) [unique]
+  }
+}
+
+Table ai_user_settings {
+  user_id      uuid        [pk, ref: > users.id, note: 'ON DELETE CASCADE']
+  mood         varchar(30) [not null, default: 'dostona']
+  voice_gender varchar(10) [not null, default: 'male']
+  speed        numeric(3,2) [not null, default: 1, note: '0.7–1.2']
+  translate    boolean     [not null, default: true]
+  correct_now  boolean     [not null, default: true]
+  minutes      int         [not null, default: 10, note: 'ESKIRGAN 2026-12-22 — ishlatilmaydi']
+  level        varchar(4)  [not null, default: 'A2']
+  consent_at   timestamptz [note: 'birinchi ishlatishdagi rozilik']
+  updated_at   timestamptz [default: `now()`]
+}
+
+Table lesson_ai_cards {
+  id          uuid        [pk, default: `gen_random_uuid()`]
+  created_at  timestamptz [not null, default: `now()`]
+  updated_at  timestamptz [not null, default: `now()`]
+  lesson_id   uuid        [not null, unique, ref: - lessons.id, note: 'ON DELETE CASCADE']
+  card        jsonb       [not null, note: "metodika kartasi: topic, summaryUz, formulas, rules, board, notes (2026-12-22)"]
+  status      varchar(16) [not null, default: 'draft', note: "draft | approved — Dino faqat approved'ni ishlatadi"]
+  source_name varchar(200)
+  updated_by  uuid
+}
+
+Table ai_learner_profile {
+  user_id    uuid        [pk, ref: - users.id, note: 'ON DELETE CASCADE']
+  lessons    jsonb       [not null, default: `'[]'::jsonb`, note: "oxirgi 10 AI dars izi: lessonId, title, topic, formula, rule/board [ok,jami], weak[], learned, missed, at (2026-12-22)"]
+  overrides  jsonb       [not null, default: `'{}'::jsonb`, note: "so'z → known | uz (≤ 300) — o'quvchining Dino'ga aytgan tuzatishlari"]
+  updated_at timestamptz [not null, default: `now()`]
 }

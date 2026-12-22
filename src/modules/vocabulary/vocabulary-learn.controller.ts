@@ -72,10 +72,20 @@ export class VocabularyLearnController {
     return this.learn.getReviewSummary(req.user.sub);
   }
 
-  /** GET /vocabulary/review/today — bugungi SRS lentasi */
+  /**
+   * GET /vocabulary/review/today?count=10|20|all — bugungi takror (FSRS, 2026-12-20).
+   * `count` berilsa: takror + yangi so'z aralash (≈70/30), «all» — hammasi (≤200).
+   * `count` siz (eski ilova) — 60 tagacha.
+   */
   @Get('review/today')
-  reviewToday(@Req() req: any) {
-    return this.learn.getReviewToday(req.user.sub);
+  reviewToday(@Req() req: any, @Query('count') count?: string) {
+    let n: number | 'all' | null = null;
+    if (count === 'all') n = 'all';
+    else if (count != null && count !== '') {
+      n = Number(count);
+      if (!Number.isInteger(n) || n < 1 || n > 200) throw new BadRequestException("count noto'g'ri");
+    }
+    return this.learn.getReviewToday(req.user.sub, n);
   }
 
   /** POST /vocabulary/review/answer — «Esladim» / «Eslay olmadim» */

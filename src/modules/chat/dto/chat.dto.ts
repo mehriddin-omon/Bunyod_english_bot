@@ -1,10 +1,16 @@
-import { IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
 
 export class SendMessageDto {
+  /** Rasm bilan bo'lsa bo'sh bo'lishi mumkin (izoh) */
+  @IsOptional()
   @IsString()
-  @MinLength(1)
   @MaxLength(2000)
-  body: string;
+  body?: string;
+
+  /** Rasm / GIF: {type, url, w?, h?} — url faqat /upload/image dan; xizmat tekshiradi */
+  @IsOptional()
+  @IsObject()
+  attachment?: { type?: unknown; url?: unknown; w?: unknown; h?: unknown };
 
   @IsOptional()
   @IsUUID('all')
@@ -44,6 +50,18 @@ export class ChatSettingsDto {
   @IsOptional()
   @IsBoolean()
   teacherOnly?: boolean;
+
+  /** Sekin rejim, soniya (0 — o'chiq) */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(600)
+  slowModeSec?: number;
+
+  /** O'quvchilar rasm/GIF yubora oladi (faqat guruh chati) */
+  @IsOptional()
+  @IsBoolean()
+  studentsMedia?: boolean;
 }
 
 export class PinMessageDto {

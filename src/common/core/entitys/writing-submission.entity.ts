@@ -57,6 +57,10 @@ export class WritingSubmission extends BaseEntity {
   @JoinColumn({ name: 'task_id' })
   task: LessonWritingTask | null;
 
+  /** Universal muharrir «Ochiq javob» (2026-12-19): qolip savoli; taskId NULL bo'ladi */
+  @Column({ type: 'uuid', name: 'exercise_item_id', nullable: true })
+  exerciseItemId: string | null;
+
   @Column({ type: 'varchar', length: 10, name: 'item_no' })
   itemNo: string;
 

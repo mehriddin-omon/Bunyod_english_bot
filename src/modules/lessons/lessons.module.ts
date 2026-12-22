@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { WritingSubmission } from 'src/common/core/entitys/writing-submission.entity';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { GuardModule } from '@my/common';
 import { LessonsService } from './lessons.service';
@@ -22,6 +23,7 @@ import { UserGamification, XpTransaction } from 'src/common/core/entitys/gamific
 import { Vocabulary } from 'src/common/core/entitys/vocabulary.entity';
 import { VocabularyRelation } from 'src/common/core/entitys/vocabulary-relation.entity';
 import { StudentAnswersService } from './student-answers.service';
+import { LessonVideoViewsService } from './lesson-video-views.service';
 import { LessonScoreModule } from 'src/common/services/lesson-score.module';
 import { GamificationModule } from '../gamification/gamification.module';
 
@@ -46,14 +48,15 @@ import { GamificationModule } from '../gamification/gamification.module';
       ExerciseItem,
       StudentAnswer,
       TemplateAttempt,
+      WritingSubmission,
       UserGamification,
       Vocabulary,
       VocabularyRelation,
       XpTransaction,
     ]),
   ],
-  providers: [LessonsService, StudentAnswersService, LessonAccessGuard],
+  providers: [LessonsService, StudentAnswersService, LessonVideoViewsService, LessonAccessGuard],
   controllers: [LessonsController],
-  exports: [LessonsService],
+  exports: [LessonsService, LessonVideoViewsService],
 })
 export class LessonsModule {}

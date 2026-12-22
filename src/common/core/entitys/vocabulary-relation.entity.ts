@@ -38,6 +38,16 @@ export class VocabularyRelation extends BaseEntity {
   @Column({ type: 'float', name: 'difficulty', default: 0 })
   difficulty: number;
 
+  /**
+   * (2026-12-20) Teacher «Qiyinlik»: faqat kunning BIRINCHI javoblari (xotiradan topish) — barcha o'quvchilar.
+   * Bir sessiyadagi qayta so'rashlar `attempts/wrong_attempts` ga kiradi, bularga emas.
+   */
+  @Column({ type: 'int', name: 'recall_attempts', default: 0 })
+  recallAttempts: number;
+
+  @Column({ type: 'int', name: 'recall_wrong', default: 0 })
+  recallWrong: number;
+
   // ── Ma'no darajasidagi ma'lumot (2026-12-09): bitta juftlik = bitta lenta kartasi ──────────
   // ring = uzuk (ot, uzuk rasmi) / jiringlamoq (fe'l) — turkum va rasm ma'noniki, bo'sh bo'lsa so'zniki.
 

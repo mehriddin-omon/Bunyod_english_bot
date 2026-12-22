@@ -28,6 +28,12 @@ export class SupportController {
   feedback(@Body() dto: CreateFeedbackDto, @Req() req: any) {
     return this.support.createFeedback(req.user, dto);
   }
+
+  /** «Dasturchiga» suhbati (2026-12-19): yuborilgan nosozlik/takliflar va javoblar */
+  @Get('feedback')
+  myFeedback(@Req() req: any) {
+    return this.support.myFeedback(req.user);
+  }
 }
 
 /** O'qituvchi paneli «Yordam xabarlari» */

@@ -5,18 +5,22 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { In, LessThanOrEqual, Repository } from 'typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { Brackets, DataSource, In, Repository } from 'typeorm';
 import { Phrase, PhraseStatus } from 'src/common/core/entitys/phrase.entity';
 import { PhraseLike } from 'src/common/core/entitys/phrase-like.entity';
 import { PhraseComment } from 'src/common/core/entitys/phrase-comment.entity';
 import { PhraseCommentLike } from 'src/common/core/entitys/phrase-comment-like.entity';
 import { User } from 'src/common/core/entitys/user.entity';
 import { TtsService } from '../tts/tts.service';
+import { LessonGatingService } from 'src/common/services/lesson-gating.service';
 import { CreatePhraseDto, UpdatePhraseDto } from './dto';
 
 /** Lentada bir martada nechta ibora qaytadi */
 const FEED_LIMIT = 20;
+/** Toshkent vaqti (UTC+5) — «bugungi ibora» shu sutka bo'yicha almashadi */
+const TZ_OFFSET_MS = 5 * 3600 * 1000;
+const DAY_MS = 24 * 3600 * 1000;
 /** Bir ibora ostida bir martada nechta izoh qaytadi */
 const COMMENTS_PAGE = 20;
 /** Shuncha xabar kelsa izoh avtomatik yashiriladi */
@@ -55,6 +59,17 @@ export interface PhraseView {
   commentCount: number;
   /** Kartada ko'rinadigan bitta izoh: eng ko'p like, teng bo'lsa eng avval yozilgani */
   topComment: PhraseCommentView | null;
+  /** (2026-12-20) Qaysi darsniki — null bo'lsa hammaga */
+  lesson: PhraseLessonRef | null;
+  /** Joriy dars iboralaridan bugun tanlangani (lentada 1-o'rinda) */
+  today?: boolean;
+}
+
+export interface PhraseLessonRef {
+  id: string;
+  /** «3.12» — bo'lim.dars */
+  code: string | null;
+  title: string;
 }
 
 @Injectable()
@@ -69,7 +84,51 @@ export class PhrasesService {
     private readonly commentLikeRepo: Repository<PhraseCommentLike>,
     @InjectRepository(User) private readonly userRepo: Repository<User>,
     private readonly tts: TtsService,
+    private readonly gating: LessonGatingService,
+    @InjectDataSource() private readonly ds: DataSource,
   ) {}
+
+  /** Darslar nomi va kodi (ibora kartasidagi «3.12-dars» belgisi uchun) */
+  private async lessonRefs(ids: (string | null)[]): Promise<Map<string, PhraseLessonRef>> {
+    const uniq = [...new Set(ids.filter((x): x is string => !!x))];
+    if (!uniq.length) return new Map();
+    const rows: Array<{ id: string; title: string; orderIndex: number; unitNumber: number | null }> =
+      await this.ds.query(
+        `SELECT l.id, l.lesson_name AS title, l.order_index AS "orderIndex", u.number AS "unitNumber"
+           FROM lessons l LEFT JOIN units u ON u.id = l.unit_id
+          WHERE l.id = ANY($1::uuid[])`,
+        [uniq],
+      );
+    return new Map(
+      rows.map((r) => [
+        r.id,
+        {
+          id: r.id,
+          title: r.title,
+          code: r.unitNumber != null ? `${r.unitNumber}.${r.orderIndex}` : String(r.orderIndex),
+        },
+      ]),
+    );
+  }
+
+  /**
+   * O'quvchining joriy darsi: yetib kelganlar ichida birinchi tugatilmagani
+   * (Mangu va qulf bilan bir qoida). Hammasi tugatilgan bo'lsa — oxirgi yetib kelgan.
+   */
+  private async currentLessonId(userId: string, reached: Set<string>): Promise<string | null> {
+    if (!reached.size) return null;
+    const [order, completed] = await Promise.all([
+      this.gating.getPublishedLessonOrder(),
+      this.gating.getCompletedLessonIds(userId),
+    ]);
+    const mine = order.filter((l) => reached.has(l.id));
+    return (mine.find((l) => !completed.has(l.id)) ?? mine[mine.length - 1])?.id ?? null;
+  }
+
+  /** Bugungi kun raqami (Toshkent) — joriy dars iboralari shu bo'yicha navbatma-navbat */
+  private static dayIndex(now = Date.now()): number {
+    return Math.floor((now + TZ_OFFSET_MS) / DAY_MS);
+  }
 
   /** Ibora va misol gaplar talaffuzi — fonda (javobni kutdirmaydi), keyin o'quvchi keshdan oladi */
   private warmTts(phrase: Phrase, userId: string | null): void {
@@ -183,11 +242,52 @@ export class PhrasesService {
    * `publishAt` kelmagan va draft/archived iboralar chiqmaydi.
    */
   async feed(userId: string, limit = FEED_LIMIT): Promise<{ phrases: PhraseView[] }> {
-    const phrases = await this.phraseRepo.find({
-      where: { status: 'published', publishAt: LessThanOrEqual(new Date()) },
-      order: { publishAt: 'DESC', createdAt: 'DESC' },
-      take: Math.min(Math.max(Number(limit) || FEED_LIMIT, 1), 50),
-    });
+    const take = Math.min(Math.max(Number(limit) || FEED_LIMIT, 1), 50);
+    const now = new Date();
+    // (2026-12-20) Darsga bog'langan ibora faqat shu darsga YETIB KELGAN o'quvchiga chiqadi.
+    // Xodim (reached = null) — cheklovsiz.
+    const reached = await this.gating.getReachedLessonIds(userId);
+    const reachedIds = reached ? [...reached] : null;
+
+    const qb = this.phraseRepo
+      .createQueryBuilder('p')
+      .where('p.status = :st', { st: 'published' })
+      .andWhere('p.publishAt <= :now', { now })
+      .orderBy('p.publishAt', 'DESC')
+      .addOrderBy('p.createdAt', 'DESC')
+      .take(take);
+    if (reachedIds) {
+      qb.andWhere(
+        new Brackets((w) => {
+          w.where('p.lessonId IS NULL');
+          if (reachedIds.length) w.orWhere('p.lessonId IN (:...reachedIds)', { reachedIds });
+        }),
+      );
+    }
+    let phrases = await qb.getMany();
+
+    // «Bugungi ibora»: joriy dars iboralaridan kun bo'yicha navbat bilan bittasi 1-o'ringa.
+    // Darsda bitta ibora bo'lsa — u har kuni turadi; bir nechta bo'lsa — kun sayin almashadi.
+    let todayId: string | null = null;
+    if (reached) {
+      const cur = await this.currentLessonId(userId, reached);
+      if (cur) {
+        const pool = await this.phraseRepo
+          .createQueryBuilder('p')
+          .where('p.status = :st', { st: 'published' })
+          .andWhere('p.publishAt <= :now', { now })
+          .andWhere('p.lessonId = :cur', { cur })
+          .orderBy('p.publishAt', 'ASC')
+          .addOrderBy('p.createdAt', 'ASC')
+          .addOrderBy('p.id', 'ASC')
+          .getMany();
+        if (pool.length) {
+          const pick = pool[PhrasesService.dayIndex(now.getTime()) % pool.length];
+          todayId = pick.id;
+          phrases = [pick, ...phrases.filter((p) => p.id !== pick.id)].slice(0, take);
+        }
+      }
+    }
     if (!phrases.length) return { phrases: [] };
 
     const ids = phrases.map((p) => p.id);
@@ -196,14 +296,18 @@ export class PhrasesService {
       this.topComments(ids),
     ]);
     const topList = [...tops.values()];
-    const [users, likedComments] = await Promise.all([
+    const [users, likedComments, lessons] = await Promise.all([
       this.loadUsers(topList.map((c) => c.userId)),
       this.likedCommentIds(userId, topList.map((c) => c.id)),
+      this.lessonRefs(phrases.map((p) => p.lessonId)),
     ]);
+    // Bugungi ibora sanasi «BUGUN» bo'lib ko'rinsin (1.4.0 ilova ham chipni publishAt dan chizadi)
+    const todayStart = new Date(PhrasesService.dayIndex(now.getTime()) * DAY_MS - TZ_OFFSET_MS);
 
     return {
       phrases: phrases.map((p) => {
         const top = tops.get(p.id);
+        const isToday = p.id === todayId;
         return {
           id: p.id,
           text: p.text,
@@ -213,11 +317,13 @@ export class PhrasesService {
           imageUrl: p.imageUrl,
           videoUrl: p.videoUrl,
           videoDurationSec: p.videoDurationSec,
-          publishAt: p.publishAt,
+          publishAt: isToday && p.publishAt < todayStart ? todayStart : p.publishAt,
           likeCount: p.likeCount,
           likedByMe: liked.has(p.id),
           commentCount: p.commentCount,
           topComment: top ? this.commentView(top, users, likedComments, userId) : null,
+          lesson: p.lessonId ? (lessons.get(p.lessonId) ?? null) : null,
+          ...(isToday ? { today: true } : {}),
         };
       }),
     };
@@ -227,14 +333,19 @@ export class PhrasesService {
   async detail(userId: string, id: string): Promise<PhraseView> {
     const phrase = await this.phraseRepo.findOne({ where: { id } });
     if (!phrase || phrase.status !== 'published') throw new NotFoundException('Ibora topilmadi');
+    if (phrase.lessonId) {
+      const reached = await this.gating.getReachedLessonIds(userId);
+      if (reached && !reached.has(phrase.lessonId)) throw new NotFoundException('Ibora topilmadi');
+    }
     const [liked, tops] = await Promise.all([
       this.likedPhraseIds(userId, [id]),
       this.topComments([id]),
     ]);
     const top = tops.get(id);
-    const [users, likedComments] = await Promise.all([
+    const [users, likedComments, lessons] = await Promise.all([
       this.loadUsers(top ? [top.userId] : []),
       this.likedCommentIds(userId, top ? [top.id] : []),
+      this.lessonRefs([phrase.lessonId]),
     ]);
     return {
       id: phrase.id,
@@ -250,6 +361,7 @@ export class PhrasesService {
       likedByMe: liked.has(id),
       commentCount: phrase.commentCount,
       topComment: top ? this.commentView(top, users, likedComments, userId) : null,
+      lesson: phrase.lessonId ? (lessons.get(phrase.lessonId) ?? null) : null,
     };
   }
 
@@ -431,6 +543,7 @@ export class PhrasesService {
       order: { publishAt: 'DESC', createdAt: 'DESC' },
       take: 200,
     });
+    const lessons = await this.lessonRefs(phrases.map((p) => p.lessonId));
     return {
       phrases: phrases.map((p) => ({
         id: p.id,
@@ -446,6 +559,7 @@ export class PhrasesService {
         likedByMe: false,
         commentCount: p.commentCount,
         topComment: null,
+        lesson: p.lessonId ? (lessons.get(p.lessonId) ?? null) : null,
         status: p.status,
         authorName: p.author ? this.authorName(p.author) : null,
       })),
@@ -468,6 +582,7 @@ export class PhrasesService {
         videoDurationSec: dto.videoDurationSec ?? null,
         status: dto.status ?? 'published',
         publishAt: dto.publishAt ? new Date(dto.publishAt) : new Date(),
+        lessonId: await this.validLessonId(dto.lessonId),
         createdBy: userId,
       }),
     );
@@ -487,9 +602,18 @@ export class PhrasesService {
     if (dto.videoDurationSec !== undefined) phrase.videoDurationSec = dto.videoDurationSec ?? null;
     if (dto.status !== undefined) phrase.status = dto.status;
     if (dto.publishAt !== undefined) phrase.publishAt = new Date(dto.publishAt);
+    if (dto.lessonId !== undefined) phrase.lessonId = await this.validLessonId(dto.lessonId);
     const saved = await this.phraseRepo.save(phrase);
     this.warmTts(saved, null);
     return saved;
+  }
+
+  /** Dars mavjudligini tekshiradi (FK xatosi 500 bo'lib qaytmasin) */
+  private async validLessonId(id: string | null | undefined): Promise<string | null> {
+    if (!id) return null;
+    const rows: unknown[] = await this.ds.query(`SELECT 1 FROM lessons WHERE id = $1`, [id]);
+    if (!rows.length) throw new BadRequestException('Dars topilmadi');
+    return id;
   }
 
   async remove(id: string): Promise<{ ok: true }> {

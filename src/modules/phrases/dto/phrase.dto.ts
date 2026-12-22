@@ -6,6 +6,7 @@ import {
   IsInt,
   IsISO8601,
   IsOptional,
+  IsUUID,
   IsString,
   Max,
   MaxLength,
@@ -76,6 +77,11 @@ export class CreatePhraseDto {
   @IsOptional()
   @IsISO8601()
   publishAt?: string;
+
+  /** Dars (ixtiyoriy). null — darsdan ajratish (hammaga) */
+  @IsOptional()
+  @IsUUID()
+  lessonId?: string | null;
 }
 
 /** PUT /teacher/phrases/:id */
@@ -127,6 +133,11 @@ export class UpdatePhraseDto {
   @IsOptional()
   @IsISO8601()
   publishAt?: string;
+
+  /** Dars (ixtiyoriy). null — darsdan ajratish (hammaga) */
+  @IsOptional()
+  @IsUUID()
+  lessonId?: string | null;
 }
 
 /** POST /phrases/:id/comments */

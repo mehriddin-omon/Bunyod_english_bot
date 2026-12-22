@@ -1,0 +1,126 @@
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { In, Repository } from 'typeorm';
+import { Exercise } from 'src/common/core/entitys/exercise.entity';
+import { ExerciseDocument, ExerciseStatus } from 'src/common/core/entitys/exercise-document.entity';
+import { LESSON_BLOCKS_CACHE } from 'src/modules/lessons/lessons.service';
+import { BlocksService } from './blocks.service';
+
+const SCREEN_RE = /^[A-Za-z0-9_:.-]{1,80}$/;
+const MAX_DOC_BYTES = 2_000_000;
+const isStatus = (v: unknown): v is ExerciseStatus => v === 'draft' || v === 'published';
+
+/**
+ * Universal muharrir hujjatlari (2026-12-19, Bunyod B1/B4):
+ * - «Saqlash» — hujjat serverga yoziladi, TASHQI HOLAT (`status`) O'ZGARMAYDI. Yangi hujjat — 'draft'.
+ * - Dars ro'yxatidagi «Nashr / Qoralama» — hujjat va undan yig'ilgan mashqlar holati birga almashadi.
+ * Mashqlarning o'zi (exercises) eski API (POST …/exercises, PUT …/full) bilan yoziladi; ekran mashqlari
+ * `settings.screen` bo'yicha topiladi.
+ */
+@Injectable()
+export class ExerciseDocumentsService {
+  constructor(
+    @InjectRepository(ExerciseDocument) private readonly docRepo: Repository<ExerciseDocument>,
+    @InjectRepository(Exercise) private readonly exerciseRepo: Repository<Exercise>,
+    private readonly blocks: BlocksService,
+  ) {}
+
+  private map(d: ExerciseDocument, withDoc = false) {
+    return {
+      id: d.id,
+      screen: d.screen,
+      title: d.title,
+      status: d.status,
+      synced: d.synced,
+      updatedAt: d.updatedAt,
+      ...(withDoc ? { doc: d.doc } : {}),
+    };
+  }
+
+  private checkScreen(screen: string) {
+    if (!SCREEN_RE.test(screen ?? '')) throw new BadRequestException("Ekran kaliti noto'g'ri");
+  }
+
+  async list(lessonId: string, blockId: string) {
+    await this.blocks.requireOwner(lessonId, blockId);
+    const rows = await this.docRepo.find({ where: { blockId }, order: { updatedAt: 'DESC' } });
+    return rows.map((d) => this.map(d));
+  }
+
+  async get(lessonId: string, blockId: string, screen: string) {
+    await this.blocks.requireOwner(lessonId, blockId);
+    this.checkScreen(screen);
+    const d = await this.docRepo.findOne({ where: { blockId, screen } });
+    return d ? this.map(d, true) : null;
+  }
+
+  /** «Saqlash»: hujjat yoziladi, holat saqlanadi (yangi bo'lsa — qoralama) */
+  async save(lessonId: string, blockId: string, screen: string, body: { doc: unknown; title?: string | null; synced?: boolean; status?: unknown }, userId: string | null) {
+    await this.blocks.requireOwner(lessonId, blockId);
+    this.checkScreen(screen);
+    if (!body?.doc || typeof body.doc !== 'object' || Array.isArray(body.doc)) throw new BadRequestException('doc obyekt bo\'lishi kerak');
+    if (JSON.stringify(body.doc).length > MAX_DOC_BYTES) throw new BadRequestException('Hujjat juda katta');
+    const title = (body.title ?? '').toString().trim().slice(0, 200) || null;
+    let d = await this.docRepo.findOne({ where: { blockId, screen } });
+    // Yangi hujjat: holat — qoralama; hujjati yo'q MAVJUD mashqlar ochilgan bo'lsa ularning holati (frontend beradi)
+    if (!d) d = this.docRepo.create({ lessonId, blockId, screen, status: isStatus(body.status) ? body.status : 'draft' });
+    d.synced = body.synced !== false;
+    d.doc = body.doc as Record<string, any>;
+    d.title = title;
+    d.updatedBy = userId;
+    d = await this.docRepo.save(d);
+    return this.map(d);
+  }
+
+  /** Ekran mashqlari (settings.screen) */
+  private screenExercises(blockId: string, screen: string) {
+    return this.exerciseRepo
+      .createQueryBuilder('e')
+      .where('e.owner_block_id = :blockId', { blockId })
+      .andWhere("e.settings->>'screen' = :screen", { screen })
+      .getMany();
+  }
+
+  /**
+   * Tashqi holat: hujjat + ekran mashqlari. `exerciseIds` — hujjati yo'q (eski usulda qo'shilgan) mashqlar uchun.
+   * Nashrga o'tkazishda ekranda savolli mashq bo'lmasa — rad etiladi (bo'sh narsa o'quvchiga chiqmasin).
+   */
+  async setStatus(
+    lessonId: string,
+    blockId: string,
+    body: { status: unknown; screen?: string | null; exerciseIds?: string[] | null },
+  ) {
+    await this.blocks.requireOwner(lessonId, blockId);
+    if (!isStatus(body?.status)) throw new BadRequestException("status: 'draft' yoki 'published'");
+    const status = body.status;
+    const ids = new Set<string>();
+    let doc: ExerciseDocument | null = null;
+    if (body.screen) {
+      this.checkScreen(body.screen);
+      doc = await this.docRepo.findOne({ where: { blockId, screen: body.screen } });
+      for (const e of await this.screenExercises(blockId, body.screen)) ids.add(e.id);
+      if (!doc && !ids.size) throw new NotFoundException('Ekran topilmadi');
+    }
+    for (const id of body.exerciseIds ?? []) if (typeof id === 'string') ids.add(id);
+    const exercises = ids.size
+      ? await this.exerciseRepo.find({ where: { id: In([...ids]), ownerBlockId: blockId }, relations: ['items'] })
+      : [];
+    if (status === 'published' && !exercises.some((e) => (e.items ?? []).length > 0)) {
+      throw new BadRequestException("Nashr qilib bo'lmaydi: savolli mashq yo'q. Avval muharrirda to'ldirib saqlang.");
+    }
+    if (exercises.length) await this.exerciseRepo.update({ id: In(exercises.map((e) => e.id)) }, { status });
+    if (doc) {
+      doc.status = status;
+      await this.docRepo.save(doc);
+    }
+    LESSON_BLOCKS_CACHE.delete(lessonId);
+    return { status, exerciseIds: exercises.map((e) => e.id), screen: doc?.screen ?? body.screen ?? null };
+  }
+
+  async remove(lessonId: string, blockId: string, screen: string) {
+    await this.blocks.requireOwner(lessonId, blockId);
+    this.checkScreen(screen);
+    await this.docRepo.delete({ blockId, screen });
+    return { ok: true };
+  }
+}

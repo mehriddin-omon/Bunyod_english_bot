@@ -22,12 +22,27 @@ const FIELDS = [
   'last_reviewed_at',
   'last_attempt_at',
   'growth_cleared',
+  // 2026-12-20: FSRS xotira holati (vocab-fsrs.sql.ts) — nusxalar bir xil foiz ko'rsatsin
+  'fsrs_stability',
+  'fsrs_difficulty',
+  'fsrs_last_at',
+  'fsrs_last_grade',
 ];
 const COLS = FIELDS.map((f) => `"${f}"`).join(', ');
+/** Bir martalik birlashtirish (1792800000000) faqat o'sha paytdagi 9 ta ustunni yozadi */
+const MERGE_FIELDS = FIELDS.slice(0, 9);
+const MERGE_COLS = MERGE_FIELDS.map((f) => `"${f}"`).join(', ');
+const MERGE_EXCLUDED_SET = MERGE_FIELDS.map((f) => `"${f}" = EXCLUDED."${f}"`).join(', ');
 const EXCLUDED_SET = FIELDS.map((f) => `"${f}" = EXCLUDED."${f}"`).join(', ');
 const DIFFERS = `(${FIELDS.map((f) => `user_vocabulary_progress."${f}"`).join(', ')}) IS DISTINCT FROM (${FIELDS.map((f) => `EXCLUDED."${f}"`).join(', ')})`;
 
 export const VOCAB_MEANING_SQL: string[] = [
+  // Triggerlar fsrs_* ustunlariga tayanadi: eski migratsiya yangi bazada (1794100000000 dan OLDIN) ishlasa ham yiqilmasin
+  `ALTER TABLE "user_vocabulary_progress"
+     ADD COLUMN IF NOT EXISTS "fsrs_stability" double precision NULL,
+     ADD COLUMN IF NOT EXISTS "fsrs_difficulty" double precision NULL,
+     ADD COLUMN IF NOT EXISTS "fsrs_last_at" timestamptz NULL,
+     ADD COLUMN IF NOT EXISTS "fsrs_last_grade" smallint NULL`,
   `CREATE OR REPLACE FUNCTION vocab_norm(t text) RETURNS text LANGUAGE sql IMMUTABLE AS
        $$ SELECT regexp_replace(lower(trim(t)), '\\s+', ' ', 'g') $$`,
   `CREATE INDEX IF NOT EXISTS "IDX_vocab_norm_word" ON "vocabularys" (vocab_norm("word"))`,
@@ -78,7 +93,7 @@ export const VOCAB_MEANING_SQL: string[] = [
                   bool_or(growth_cleared) AS growth_cleared
              FROM pk GROUP BY user_id, lang, mk
          )
-         INSERT INTO user_vocabulary_progress ("user_id", "pair_id", ${COLS})
+         INSERT INTO user_vocabulary_progress ("user_id", "pair_id", ${MERGE_COLS})
          SELECT a.user_id, k.pair_id,
                 CASE a.st WHEN 2 THEN 'mastered' WHEN 1 THEN 'learning' ELSE 'new' END,
                 a.attempts, a.wrong_attempts, l.next_review_at, l.srs_step, a.seen_at,
@@ -86,7 +101,7 @@ export const VOCAB_MEANING_SQL: string[] = [
            FROM agg a
            JOIN latest l ON l.user_id = a.user_id AND l.lang = a.lang AND l.mk = a.mk
            JOIN k ON k.lang = a.lang AND k.mk = a.mk
-         ON CONFLICT ("user_id", "pair_id") DO UPDATE SET ${EXCLUDED_SET}, "updated_at" = now();
+         ON CONFLICT ("user_id", "pair_id") DO UPDATE SET ${MERGE_EXCLUDED_SET}, "updated_at" = now();
      END IF;
    END $do$`,
   `CREATE OR REPLACE FUNCTION uvp_merge_on_insert() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -110,6 +125,15 @@ export const VOCAB_MEANING_SQL: string[] = [
            NEW.srs_step := s.srs_step;
            NEW.next_review_at := s.next_review_at;
            NEW.last_reviewed_at := s.last_reviewed_at;
+         END IF;
+         -- FSRS: qardoshda baholangan holat bo'lsa — o'sha (bir ma'no = bitta xotira)
+         IF s.fsrs_last_at IS NOT NULL THEN
+           NEW.fsrs_stability := s.fsrs_stability;
+           NEW.fsrs_difficulty := s.fsrs_difficulty;
+           NEW.fsrs_last_at := s.fsrs_last_at;
+           NEW.fsrs_last_grade := s.fsrs_last_grade;
+           NEW.srs_step := s.srs_step;
+           NEW.next_review_at := s.next_review_at;
          END IF;
          NEW.seen_at := LEAST(s.seen_at, NEW.seen_at);
          NEW.last_attempt_at := GREATEST(s.last_attempt_at, NEW.last_attempt_at);

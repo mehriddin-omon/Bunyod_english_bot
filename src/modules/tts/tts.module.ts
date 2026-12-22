@@ -17,6 +17,6 @@ import { TtsVoicesController } from './tts-voices.controller';
   imports: [GuardModule, TypeOrmModule.forFeature([TtsAudio, TtsVoice, TtsSectionVoice])],
   providers: [ElevenLabsClient, TtsService, TtsVoicesService],
   controllers: [TtsController, TtsVoicesController],
-  exports: [TtsService],
+  exports: [TtsService, ElevenLabsClient, TtsVoicesService],
 })
 export class TtsModule {}

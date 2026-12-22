@@ -7,6 +7,7 @@ import { PhraseComment } from 'src/common/core/entitys/phrase-comment.entity';
 import { PhraseCommentLike } from 'src/common/core/entitys/phrase-comment-like.entity';
 import { User } from 'src/common/core/entitys/user.entity';
 import { TtsModule } from '../tts/tts.module';
+import { LessonGatingModule } from 'src/common/services/lesson-gating.module';
 import { PhrasesService } from './phrases.service';
 import { PhrasesController, PhrasesTeacherController } from './phrases.controller';
 
@@ -20,6 +21,8 @@ import { PhrasesController, PhrasesTeacherController } from './phrases.controlle
     GuardModule,
     // TtsModule — ibora va misol gaplar saqlanganda talaffuz oldindan yaratiladi
     TtsModule,
+    // Darsga bog'langan iboralar faqat yetib kelgan o'quvchiga (2026-12-20)
+    LessonGatingModule,
     TypeOrmModule.forFeature([Phrase, PhraseLike, PhraseComment, PhraseCommentLike, User]),
   ],
   providers: [PhrasesService],

@@ -1,10 +1,54 @@
-import { gradeTemplateItem, gapAnswersOf, isScoredItem, NO_ERROR_ANSWER, ExerciseSettings } from './exercise-templates';
+import { gradeTemplateItem, gapAnswersOf, isScoredItem, NO_ERROR_ANSWER, ExerciseSettings, eq } from './exercise-templates';
 
 const S: ExerciseSettings = { v: 1 };
 const g = (type: string, item: any, ans: string, settings: ExerciseSettings = S) =>
   gradeTemplateItem(type, settings, { options: null, meta: null, ...item }, ans);
 
 describe('exercise-templates: baholash', () => {
+  it('G7 tuzatish: butun gap yoki faqat o\'zgargan qism', () => {
+    const item = { itemText: 'The water boils. Can you turn it off?', correctAnswer: 'false', meta: { fixes: ['The water is boiling. Can you turn it off?'] } };
+    const T: ExerciseSettings = { v: 1, mode: 'tf_fix' } as ExerciseSettings;
+    const a = (fix: string) => JSON.stringify({ v: 'false', fix });
+    expect(g('true_false', item, a('The water is boiling. Can you turn it off?'), T)).toBe(true);
+    expect(g('true_false', item, a('is boiling'), T)).toBe(true);
+    expect(g('true_false', item, a('is'), T)).toBe(false);
+    expect(g('true_false', item, a('boils'), T)).toBe(false);
+    const part = { itemText: 'Look! That man opens the door.', correctAnswer: 'false', meta: { fixes: ['is opening'] } };
+    expect(g('true_false', part, a('Look! That man is opening the door.'), T)).toBe(true);
+  });
+  it('qisqartmalar to\'liq shaklga teng (aren\'t = are not)', () => {
+    expect(eq("aren't", 'are not')).toBe(true);
+    expect(eq("I'm", 'I am')).toBe(true);
+    expect(eq("'m", 'am')).toBe(true);
+    expect(eq("'s", 'is')).toBe(true);
+    expect(eq("He's not", 'he is not')).toBe(true);
+    expect(eq("doesn't know", 'does not know')).toBe(true);
+    expect(eq("can't", 'cannot')).toBe(true);
+    expect(eq("won't", 'will not')).toBe(true);
+    expect(eq("They're", 'they are')).toBe(true);
+    expect(eq("Ali's book", 'Ali is book')).toBe(false);
+    expect(eq("isn't", 'is')).toBe(false);
+    const gap = { itemText: 'We [are not] in the park.', correctAnswer: 'are not' };
+    expect(g('fill_in_blank', gap, '["aren\'t"]')).toBe(true);
+  });
+  it('1 Variant tanlash — bir nechta to\'g\'ri (multi)', () => {
+    const item = {
+      itemText: 'Which are countable nouns?',
+      correctAnswer: 'apple, chair',
+      options: [
+        { text: 'apple', isCorrect: true },
+        { text: 'water', isCorrect: false },
+        { text: 'chair', isCorrect: true },
+      ],
+    };
+    const M: ExerciseSettings = { v: 1, multi: true };
+    expect(g('multiple_choice', item, '["apple","chair"]', M)).toBe(true);
+    expect(g('multiple_choice', item, '["Chair","apple"]', M)).toBe(true);
+    expect(g('multiple_choice', item, '["apple"]', M)).toBe(false);
+    expect(g('multiple_choice', item, '["apple","chair","water"]', M)).toBe(false);
+    expect(g('multiple_choice', item, '[]', M)).toBe(false);
+    expect(g('multiple_choice', item, 'apple', M)).toBe(false);
+  });
   it('1 Variant tanlash — matn yoki harf bilan', () => {
     const item = {
       itemText: 'What is the relationship?',
@@ -108,5 +152,46 @@ describe('exercise-templates: baholash', () => {
     const ok = { itemText: 'I am visiting my grandparents these days.', correctAnswer: 'I am visiting my grandparents these days.', meta: { noError: true } };
     expect(g('error_correction', ok, NO_ERROR_ANSWER)).toBe(true);
     expect(g('error_correction', ok, 'I visit my grandparents these days.')).toBe(false);
+  });
+});
+
+describe("exercise-templates: yozma javob normalizatsiyasi (Listening/Reading bo'sh joylar)", () => {
+  const gap = (key: string, ans: string) => g('fill_in_blank', { itemText: 'Leave school at: ____', correctAnswer: key }, ans);
+
+  it('vaqt: raqam ichidagi bo\'sh joy, nuqta/ikki nuqta, nol, o\'clock', () => {
+    for (const a of ['7:45', '7: 45', '7 :45', ' 7 : 45 ', '7.45', '07:45', '7.45.', '"7:45"']) expect(gap('7:45', a)).toBe(true);
+    expect(gap('7:00', "7 o'clock")).toBe(true);
+    expect(gap('10.30', '10:30')).toBe(true);
+    expect(gap('7:45', '7:54')).toBe(false);
+    expect(gap('7:45', '745')).toBe(false);
+    expect(gap('7:45', '8:45')).toBe(false);
+  });
+
+  it('am/pm: yozilish shakllari; kalitda bo\'lmasa ham qabul; am ≠ pm', () => {
+    for (const a of ['7:45 am', '7:45am', '7.45 a.m.', '7:45 AM', '7:45 a. m.']) expect(eq(a, '7:45 a.m.')).toBe(true);
+    expect(gap('7:45', '7:45 a.m.')).toBe(true);
+    expect(gap('7:45 am', '7:45')).toBe(true);
+    expect(eq('7:45 am', '7:45 pm')).toBe(false);
+    expect(eq('I am here', 'I here')).toBe(false);
+  });
+
+  it('raqam so\'zlari, tartib qo\'shimchasi, minglik ajratgich, valyuta', () => {
+    expect(gap('3', 'three')).toBe(true);
+    expect(gap('25', 'twenty-five')).toBe(true);
+    expect(gap('25', 'twenty five')).toBe(true);
+    expect(gap('11 June', '11th June')).toBe(true);
+    expect(gap('1500', '1,500')).toBe(true);
+    expect(gap('50', '£50')).toBe(true);
+    expect(gap('£ 50', '50')).toBe(true);
+    expect(gap('3', 'four')).toBe(false);
+    expect(gap('1500', '15,00')).toBe(false);
+  });
+
+  it("katta harf, ortiqcha bo'sh joy, tinish belgisi, chiziqcha", () => {
+    expect(gap('coach', ' Coach. ')).toBe(true);
+    expect(gap('part-time', 'part time')).toBe(true);
+    expect(gap('Green Street', 'green   street,')).toBe(true);
+    expect(gap('water', 'food')).toBe(false);
+    expect(gap('videos', 'video')).toBe(false);
   });
 });

@@ -32,10 +32,12 @@ import { ChatModule } from './modules/chat/chat.module';
 import { SpeakingModule } from './modules/speaking/speaking.module';
 import { WritingModule } from './modules/writing/writing.module';
 import { PhrasesModule } from './modules/phrases/phrases.module';
+import { HelpModule } from './modules/help/help.module';
 import { TelegramAuthModule } from './modules/telegram-auth/telegram-auth.module';
 import { UserWordsModule } from './modules/user-words/user-words.module';
 import { ManguModule } from './modules/mangu/mangu.module';
 import { TtsModule } from './modules/tts/tts.module';
+import { AiModule } from './modules/ai/ai.module';
 
 @Module({
   imports: [
@@ -98,10 +100,12 @@ import { TtsModule } from './modules/tts/tts.module';
     SpeakingModule,
     WritingModule,
     PhrasesModule,
+    HelpModule,
     TelegramAuthModule,
     UserWordsModule,
     ManguModule,
     TtsModule,
+    AiModule,
   ],
   providers: [
     { provide: APP_INTERCEPTOR, useClass: ResponseTransformInterceptor },

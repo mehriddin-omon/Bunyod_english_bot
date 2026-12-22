@@ -7,6 +7,9 @@ import { ListeningContent } from 'src/common/core/entitys/listening-content.enti
 import { ListeningTranscript } from 'src/common/core/entitys/listening-transcript.entity';
 import { QuizContent } from 'src/common/core/entitys/quiz-content.entity';
 import { Exercise } from 'src/common/core/entitys/exercise.entity';
+import { ExerciseDocument } from 'src/common/core/entitys/exercise-document.entity';
+import { ExerciseDocumentsService } from './exercise-documents.service';
+import { ExerciseDocumentsController } from './exercise-documents.controller';
 import { ExerciseItem } from 'src/common/core/entitys/exercise-item.entity';
 import { Unit } from 'src/common/core/entitys/unit.entity';
 import { LessonVideo } from 'src/common/core/entitys/lesson-video.entity';
@@ -33,14 +36,15 @@ import { TtsModule } from 'src/modules/tts/tts.module';
       ListeningTranscript,
       QuizContent,
       Exercise,
+      ExerciseDocument,
       ExerciseItem,
       LessonVideo,
       LessonSpeakingTask,
       LessonWritingTask,
     ]),
   ],
-  providers: [TeacherLessonsService, BlocksService, TeacherUnitsService],
+  providers: [TeacherLessonsService, BlocksService, TeacherUnitsService, ExerciseDocumentsService],
   // TeacherUnitsController — `teacher/units` (bo'limlar CRUD)
-  controllers: [TeacherUnitsController, TeacherLessonsController, BlocksController],
+  controllers: [TeacherUnitsController, TeacherLessonsController, BlocksController, ExerciseDocumentsController],
 })
 export class TeacherLessonsModule {}

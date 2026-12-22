@@ -134,10 +134,14 @@ export class WritingService {
     }
     const graded = s.status === WritingStatus.graded;
     const reviewed = graded || s.status === WritingStatus.returned;
+    // Namuna matni faqat baholangandan keyin; undan oldin faqat «bor» belgisi (ilova qulflangan karta ko'rsatadi)
     let sample: string | null = null;
-    if (graded && s.taskId) {
+    let hasSample = false;
+    if (s.taskId) {
       const t = await this.taskRepo.findOne({ where: { id: s.taskId } });
-      sample = t?.items.find((i) => i.no === s.itemNo)?.sample ?? null;
+      const found = t?.items.find((i) => i.no === s.itemNo)?.sample?.trim() || null;
+      hasSample = !!found;
+      if (graded) sample = found;
     }
     return {
       id: s.id,
@@ -156,6 +160,7 @@ export class WritingService {
       comment: reviewed ? s.comment : null,
       teacherName,
       sample,
+      hasSample,
       seen: !!s.seenAt,
     };
   }
@@ -467,7 +472,8 @@ export class WritingService {
       [s.lessonId],
     );
     const label = l ? `${l.unit_number != null ? `${l.unit_number}.${l.order_index}` : l.order_index}-dars · ${l.lesson_name}` : null;
-    const what = `Task ${s.itemNo}${s.title ? ` · ${s.title}` : ''}`;
+    // Universal muharrir «Ochiq javob» (2026-12-19) — topshiriq raqami yo'q
+    const what = `${s.exerciseItemId ? 'Ochiq javob' : `Task ${s.itemNo}`}${s.title ? ` · ${s.title}` : ''}`;
     await this.notifications.notify([s.userId], {
       type: NotificationType.teacher_message,
       title,

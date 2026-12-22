@@ -22,14 +22,12 @@ import { VocabularyComment } from 'src/common/core/entitys/vocabulary-comment.en
 import { Lesson } from 'src/common/core/entitys/lesson.entity';
 import { LessonGatingService } from 'src/common/services/lesson-gating.service';
 import { XpService } from '../gamification/xp.service';
-import {
-  VocabularyCoinTestService,
-  SRS_LONG_TERM_STEP,
-  srsNextReview,
-} from './vocabulary-coin-test.service';
+import { VocabularyCoinTestService } from './vocabulary-coin-test.service';
 import { commentKey, meaningKey, MEANING_KEY_SQL } from './vocabulary-meta.util';
 import { LEARN_RULES } from './vocabulary-learn.rules';
 import { VocabularyCommentsService } from './vocabulary-comments.service';
+import { VocabAnswerService } from './memory/vocab-answer.service';
+import { wordMemory, WordMemory } from './memory/vocab-memory';
 import type { VocabCollocation } from 'src/common/core/entitys/vocabulary-relation.entity';
 import type { VocabLinkKind } from 'src/common/core/entitys/vocabulary-meaning-link.entity';
 
@@ -48,9 +46,9 @@ import type { VocabLinkKind } from 'src/common/core/entitys/vocabulary-meaning-l
  *   C · Coinli sinov — `VocabularyCoinTestService` (35 tadan qismlar).
  *
  * Asosiy «Lug'at» tabi:
- *   Lenta — SRS takrori (1/3/7/30 kun, har takrordan sanaladi):
- *     tartib: kechikkan → bugungi → yangi (kuniga ≤10), jami kuniga ≤30.
- *     «Esladim» → keyingi pog'ona, «Eslay olmadim» → 0 (+1 kun).
+ *   Lenta — FSRS takrori (2026-12-20, memory/vocab-memory.ts): kunlik chegara YO'Q;
+ *     tartib: eng unutilayotgan (past R) → yangi so'zlar; «Lentani sozlash» 10/20 — takror ≈70% + yangi ≈30%.
+ *     Har so'zning kundagi BIRINCHI javobi baholanadi (to'g'ri = Good, xato = Again).
  *   Lug'atim — bugungi takror kartasi, Saqlanganlar, O'sish nuqtalari, Darslar lug'ati.
  *
  * Hamma so'rov faqat talaba YETIB KELGAN darslar va uning lug'at to'plami
@@ -128,6 +126,11 @@ export interface LearnWord {
   nextReviewAt: string | null;
   /** Oxirgi urinish (ISO); hech ishlanmagan bo'lsa null */
   lastAttemptAt: string | null;
+  /**
+   * Xotira (FSRS, 2026-12-20): mustahkamlik foizi, yorliq, keyingi takror — YAGONA qoida (memory/vocab-memory.ts).
+   * Ilova foizni o'zi hisoblamaydi, shu yerdan oladi.
+   */
+  memory: WordMemory;
   // ── 2026-12-09: bitta ma'no = bitta karta ──
   collocations: VocabCollocation[];
   /** Ma'noning to'plami (Sayohat…) — rasm ostida «Ko'rish ›» */
@@ -161,7 +164,7 @@ export interface LearnRef {
   lessonId: string | null;
   /** «1.2» — dars kodi */
   lessonCode: string | null;
-  /** O'quvchining shu ma'nodagi to'g'ri javob foizi; ishlanmagan — null */
+  /** O'quvchining shu ma'nodagi mustahkamlik foizi (wordMemory); baholanmagan — null */
   pct: number | null;
 }
 
@@ -169,6 +172,21 @@ function lastAttemptIso(pr: UserVocabularyProgress | undefined): string | null {
   if (!pr || !pr.attempts) return null;
   const d = pr.lastAttemptAt ?? pr.lastReviewedAt ?? pr.updatedAt ?? null;
   return d ? new Date(d).toISOString() : null;
+}
+
+/** Xom SQL qatoridan (fsrs_* ustunlari) — yagona qoida `wordMemory` */
+function memOf(r: {
+  fsrs_stability?: number | null;
+  fsrs_last_at?: Date | null;
+  fsrs_last_grade?: number | null;
+  next_review_at?: Date | null;
+}): WordMemory {
+  return wordMemory({
+    fsrsStability: r.fsrs_stability != null ? Number(r.fsrs_stability) : null,
+    fsrsLastAt: r.fsrs_last_at ?? null,
+    fsrsLastGrade: r.fsrs_last_grade != null ? Number(r.fsrs_last_grade) : null,
+    nextReviewAt: r.next_review_at ?? null,
+  });
 }
 
 @Injectable()
@@ -194,6 +212,7 @@ export class VocabularyLearnService {
     private readonly xpService: XpService,
     private readonly coinTest: VocabularyCoinTestService,
     private readonly comments: VocabularyCommentsService,
+    private readonly answers: VocabAnswerService,
   ) {}
 
   // ─── Dars lug'ati (A/B/C) ──────────────────────────────────────────────────
@@ -292,11 +311,11 @@ export class VocabularyLearnService {
     for (const id of valid) {
       let p = existing.get(id);
       if (p?.seenAt) continue;
-      if (!p) p = this.newProgress(userId, id);
+      if (!p) p = this.answers.newProgress(userId, id);
       p.seenAt = now;
       toSave.push(p);
     }
-    if (toSave.length) await this.saveProgress(toSave);
+    if (toSave.length) await this.answers.saveProgress(toSave);
     return { updated: toSave.length };
   }
 
@@ -364,65 +383,23 @@ export class VocabularyLearnService {
       .filter((a) => a && a.pairId)
       .slice(0, 300);
     const cleared = [...new Set(body.clearedPairIds ?? [])];
-    const touchIds = [
-      ...new Set([...answers.map((a) => a.pairId), ...cleared]),
-    ];
-    if (touchIds.length) {
-      const valid = new Set(
-        (
-          await this.pairRepo.find({
-            where: { id: In(touchIds) },
-            select: { id: true },
-          })
-        ).map((p) => p.id),
+    if (answers.length) {
+      // Yagona yozish joyi: hisoblagichlar + FSRS (kuniga bitta baho) + log + juftlik statistikasi
+      await this.answers.record(
+        userId,
+        answers.map((a) => ({ pairId: a.pairId, correct: !!a.correct, mode: STAGE_MODE[a.stage] ?? 'typing' })),
+        { now },
       );
-      const map = await this.progressMap(userId, [...valid]);
-      const logs: VocabularyPracticeLog[] = [];
-      for (const a of answers) {
-        if (!valid.has(a.pairId)) continue;
-        let p = map.get(a.pairId);
-        if (!p) {
-          p = this.newProgress(userId, a.pairId);
-          map.set(a.pairId, p);
-        }
-        p.attempts += 1;
-        p.lastAttemptAt = now;
-        if (!a.correct) {
-          p.wrongAttempts += 1;
-          p.growthCleared = false;
-        }
-        // Testlash coin bermaydi va «mustahkam» qilmaydi — faqat o'rganilmoqda
-        if (p.status === VocabStatus.new) p.status = VocabStatus.learning;
-        // SRS ga birinchi kirish: ertaga takror
-        if (!p.nextReviewAt && (p.srsStep ?? 0) < SRS_LONG_TERM_STEP)
-          p.nextReviewAt = srsNextReview(0, now);
-        logs.push(
-          this.logRepo.create({
-            sessionId: null,
-            pairId: a.pairId,
-            mode: STAGE_MODE[a.stage] ?? 'typing',
-            correct: !!a.correct,
-          }),
-        );
-      }
-      for (const id of cleared) {
-        const p = map.get(id);
-        if (p && this.isGrowth(p)) p.growthCleared = true;
-      }
-      const pairStats = new Map<string, { a: number; w: number }>();
-      for (const a of answers) {
-        if (!valid.has(a.pairId)) continue;
-        const v = pairStats.get(a.pairId) ?? { a: 0, w: 0 };
-        v.a += 1;
-        if (!a.correct) v.w += 1;
-        pairStats.set(a.pairId, v);
-      }
-      await Promise.all([
-        this.saveProgress([...map.values()]),
-        logs.length ? this.logRepo.insert(logs) : null,
-        this.bumpPairStats(pairStats),
-      ]);
-      if (answers.length) await this.xpService.touchActivity(userId);
+      await this.xpService.touchActivity(userId);
+    }
+    if (cleared.length) {
+      // Eski ilova belgisi: «O'sish nuqtalari» dan chiqdi. Yangi qoidada ro'yxat wordMemory() bo'yicha (bayroq ishlatilmaydi).
+      await this.progressRepo
+        .createQueryBuilder()
+        .update()
+        .set({ growthCleared: true })
+        .where('user_id = :userId AND pair_id IN (:...ids)', { userId, ids: cleared })
+        .execute();
     }
 
     return {
@@ -559,9 +536,9 @@ export class VocabularyLearnService {
     return q.summary;
   }
 
-  /** Bugungi lenta: kartalar tartibda + umumiy holat */
-  async getReviewToday(userId: string) {
-    const q = await this.buildReviewQueue(userId);
+  /** Bugungi lenta: kartalar tartibda + umumiy holat. `count` — «Lentani sozlash» tanlovi (10 · 20 · all) */
+  async getReviewToday(userId: string, count: number | 'all' | null = null) {
+    const q = await this.buildReviewQueue(userId, count);
     const words = await this.toWords(
       userId,
       q.items.map((i) => i.pair),
@@ -601,7 +578,7 @@ export class VocabularyLearnService {
     };
   }
 
-  /** «Esladim» / «Eslay olmadim» */
+  /** «Esladim» / «Eslay olmadim» — Lug'at tabidagi takror */
   async answerReview(userId: string, pairId: string, remembered: boolean) {
     const pair = await this.pairRepo.findOne({
       where: { id: pairId },
@@ -609,43 +586,20 @@ export class VocabularyLearnService {
     });
     if (!pair) throw new NotFoundException("So'z topilmadi");
     const now = new Date();
-    let p = await this.progressRepo.findOne({ where: { userId, pairId } });
-    const wasNew = !p || (!p.lastReviewedAt && !p.nextReviewAt);
-    if (!p) p = this.newProgress(userId, pairId);
-
-    p.attempts += 1;
-    p.lastAttemptAt = now;
-    if (remembered) {
-      p.srsStep = Math.min((p.srsStep ?? 0) + 1, SRS_LONG_TERM_STEP);
-    } else {
-      p.wrongAttempts += 1;
-      p.srsStep = 0;
-      p.growthCleared = false;
-    }
-    p.nextReviewAt = srsNextReview(p.srsStep, now);
-    p.lastReviewedAt = now;
-    if (p.status === VocabStatus.new) p.status = VocabStatus.learning;
-    await this.saveProgress([p]);
-    await this.logRepo.save(
-      this.logRepo.create({
-        sessionId: null,
-        pairId,
-        mode: 'flashcard',
-        correct: remembered,
-      }),
+    const rec = await this.answers.record(
+      userId,
+      [{ pairId, correct: remembered, mode: 'flashcard' }],
+      { now, markReviewed: true },
     );
-    await this.bumpPairStats(
-      new Map([[pairId, { a: 1, w: remembered ? 0 : 1 }]]),
-    );
-
-    if (wasNew) await this.bumpNewToday(userId, now);
     await this.xpService.touchActivity(userId);
+    const p = rec.progress.get(pairId);
 
     return {
       pairId,
       remembered,
-      srsStep: p.srsStep,
-      nextReviewAt: p.nextReviewAt ? p.nextReviewAt.toISOString() : null,
+      srsStep: p?.srsStep ?? 0,
+      nextReviewAt: p?.nextReviewAt ? p.nextReviewAt.toISOString() : null,
+      memory: wordMemory(p, now),
       summary: (await this.buildReviewQueue(userId)).summary,
     };
   }
@@ -703,9 +657,9 @@ export class VocabularyLearnService {
     const total = await baseQb().getCount();
 
     // Sortlash: 3 ta guruh birlashtiriladi
-    // Lug'at tabi: 0 = SRS due/overdue, 1 = new, 2 = not yet due
+    // Lug'at tabi: 0 = takror vaqti kelgan, 1 = yangi (baholanmagan), 2 = vaqti kelmagan
     // Dars ichida: 0 = new, 1 = learning, 2 = mastered
-    // difficulty = wrong_attempts / GREATEST(attempts, 1) DESC (qiyin → oldin)
+    // guruh ichida — hozirgi R o'sish tartibida (eng unutilayotgan → oldin; vocab_recall = wordMemory nusxasi)
     const sortGroupSql = opts.lessonId
       ? `CASE
            WHEN p.id IS NULL OR p.status = 'new' THEN 0
@@ -713,19 +667,16 @@ export class VocabularyLearnService {
            ELSE 1
          END`
       : `CASE
-           WHEN p.next_review_at IS NOT NULL AND p.next_review_at < :tomorrow THEN 0
-           WHEN p.id IS NULL OR (p.next_review_at IS NULL AND p.last_reviewed_at IS NULL AND p.srs_step = 0) THEN 1
+           WHEN p.fsrs_last_at IS NOT NULL AND p.next_review_at < :tomorrow THEN 0
+           WHEN p.id IS NULL OR p.fsrs_last_at IS NULL THEN 1
            ELSE 2
          END`;
     const qb = baseQb()
       .addSelect(sortGroupSql, 'sort_group')
       .setParameter('tomorrow', tomorrowStart)
-      .addSelect(
-        `COALESCE(p.wrong_attempts, 0)::float / GREATEST(COALESCE(p.attempts, 0), 1)`,
-        'difficulty',
-      )
+      .addSelect(`COALESCE(vocab_recall(p.fsrs_stability, p.fsrs_last_at, now()), 2)`, 'recall_now')
       .orderBy('sort_group', 'ASC')
-      .addOrderBy('difficulty', 'DESC')
+      .addOrderBy('recall_now', 'ASC')
       .addOrderBy('p.next_review_at', 'ASC', 'NULLS LAST')
       .addOrderBy('les.orderIndex', 'ASC')
       .addOrderBy('src.orderIndex', 'ASC')
@@ -745,9 +696,8 @@ export class VocabularyLearnService {
   }
 
   /**
-   * Shorts ichidagi 3 pog'onali mashq natijalari.
-   * - Dars ichida (`lessonId` berilsa): so'z `learning` ga o'tadi, SRS surilmaydi
-   * - Lug'at tabida (`lessonId` null): SRS ham yangilanadi (1/3/7/30)
+   * Shorts ichidagi 3 pog'onali mashq natijalari. Dars ichida ham, Lug'at tabida ham bir xil qoida
+   * (2026-12-20): yagona `VocabAnswerService.record` — kunning birinchi javobi FSRS ga boradi.
    */
   async submitShortsPractice(
     userId: string,
@@ -763,109 +713,14 @@ export class VocabularyLearnService {
       .slice(0, 300);
     if (!answers.length) return { updated: 0 };
 
-    const pairIds = [...new Set(answers.map((a) => a.pairId))];
-    const valid = new Set(
-      (
-        await this.pairRepo.find({
-          where: { id: In(pairIds) },
-          select: { id: true },
-        })
-      ).map((p) => p.id),
+    const rec = await this.answers.record(
+      userId,
+      answers.map((a) => ({ pairId: a.pairId, correct: !!a.correct, mode: STAGE_MODE[a.stage] ?? 'typing' })),
+      // Lug'at tabida (darssiz) — takror hisoblanadi
+      { markReviewed: !body.lessonId },
     );
-    const map = await this.progressMap(userId, [...valid]);
-    const logs: VocabularyPracticeLog[] = [];
-    const now = new Date();
-    const isNavbar = !body.lessonId;
-
-    // Navbar rejimida yangi SRS kiruvchi so'zlarni hisobga olish uchun oldingi holat
-    const wasNewMap = new Map<string, boolean>();
-    for (const id of valid) {
-      const p = map.get(id);
-      wasNewMap.set(id, !p || (!p.lastReviewedAt && !p.nextReviewAt));
-    }
-
-    // Har so'z uchun: yakuniy natija (hamma pog'onani o'tdi yoki yo'q)
-    const pairResults = new Map<string, { correct: number; total: number }>();
-    for (const a of answers) {
-      if (!valid.has(a.pairId)) continue;
-      const r = pairResults.get(a.pairId) ?? { correct: 0, total: 0 };
-      r.total += 1;
-      if (a.correct) r.correct += 1;
-      pairResults.set(a.pairId, r);
-    }
-
-    for (const a of answers) {
-      if (!valid.has(a.pairId)) continue;
-      let p = map.get(a.pairId);
-      if (!p) {
-        p = this.newProgress(userId, a.pairId);
-        map.set(a.pairId, p);
-      }
-      p.attempts += 1;
-      p.lastAttemptAt = now;
-      if (!a.correct) {
-        p.wrongAttempts += 1;
-        p.growthCleared = false;
-      }
-      if (p.status === VocabStatus.new) p.status = VocabStatus.learning;
-      logs.push(
-        this.logRepo.create({
-          sessionId: null,
-          pairId: a.pairId,
-          mode: STAGE_MODE[a.stage] ?? 'typing',
-          correct: !!a.correct,
-        }),
-      );
-    }
-
-    // Navbar rejimida: mashq tugagach SRS yangilanadi
-    if (isNavbar) {
-      for (const [pairId, result] of pairResults) {
-        const p = map.get(pairId);
-        if (!p) continue;
-        const allCorrect = result.correct === result.total;
-        if (allCorrect) {
-          p.srsStep = Math.min((p.srsStep ?? 0) + 1, SRS_LONG_TERM_STEP);
-        } else {
-          p.srsStep = 0;
-        }
-        p.nextReviewAt = srsNextReview(p.srsStep, now);
-        p.lastReviewedAt = now;
-      }
-    } else {
-      // Dars ichida: faqat birinchi SRS kirish
-      for (const [pairId] of pairResults) {
-        const p = map.get(pairId);
-        if (p && !p.nextReviewAt && (p.srsStep ?? 0) < SRS_LONG_TERM_STEP) {
-          p.nextReviewAt = srsNextReview(0, now);
-        }
-      }
-    }
-
-    const pairStats = new Map<string, { a: number; w: number }>();
-    for (const a of answers) {
-      if (!valid.has(a.pairId)) continue;
-      const v = pairStats.get(a.pairId) ?? { a: 0, w: 0 };
-      v.a += 1;
-      if (!a.correct) v.w += 1;
-      pairStats.set(a.pairId, v);
-    }
-
-    await Promise.all([
-      this.saveProgress([...map.values()]),
-      logs.length ? this.logRepo.insert(logs) : null,
-      this.bumpPairStats(pairStats),
-    ]);
-    if (answers.length) await this.xpService.touchActivity(userId);
-
-    if (isNavbar) {
-      const newlyAdded = [...pairResults.keys()].filter((id) =>
-        wasNewMap.get(id),
-      ).length;
-      if (newlyAdded > 0) await this.bumpNewToday(userId, now, newlyAdded);
-    }
-
-    return { updated: pairResults.size };
+    await this.xpService.touchActivity(userId);
+    return { updated: rec.progress.size };
   }
 
   // ─── Ichki ────────────────────────────────────────────────────────────────
@@ -887,39 +742,17 @@ export class VocabularyLearnService {
     };
   }
 
-  /** Bugun nechta YANGI so'z lentaga kirgan (kuniga ≤10) */
-  private async newToday(userId: string, dayKey: string): Promise<number> {
-    const st = await this.lentaRepo.findOne({
-      where: { userId, scope: 'review' },
-    });
-    const s = (st?.state ?? {}) as { day?: string; newDone?: number };
-    return s.day === dayKey ? Number(s.newDone ?? 0) : 0;
-  }
-
-  private async bumpNewToday(userId: string, now: Date, count = 1) {
-    const { dayKey } = this.dayBounds(now);
-    let st = await this.lentaRepo.findOne({
-      where: { userId, scope: 'review' },
-    });
-    if (!st)
-      st = this.lentaRepo.create({
-        userId,
-        scope: 'review',
-        state: {},
-        completedAt: null,
-      });
-    const s = (st.state ?? {}) as { day?: string; newDone?: number };
-    st.state = {
-      day: dayKey,
-      newDone: (s.day === dayKey ? Number(s.newDone ?? 0) : 0) + count,
-    };
-    await this.lentaRepo.save(st);
-  }
-
-  /** SRS navbati: kechikkan → bugungi → yangi; kunlik limit yo'q */
-  private async buildReviewQueue(userId: string) {
+  /**
+   * TAKROR NAVBATI (FSRS, 2026-12-20 — Mehriddin qarori: kunlik chegaralar yo'q).
+   *  - takror: baholangan, `next_review_at` bugun yoki o'tgan so'zlar — eng past R (eng unutilayotgan) birinchi;
+   *  - yangi: yetib kelgan darslarning hali baholanmagan so'zlari — avval Tanishuvda ko'rilganlari, keyin dars tartibida;
+   *  - `count` (10/20): takror ≈70%, yangi ≈30%; biri yetmasa — ikkinchisidan to'ldiriladi. «all» — hammasi (≤200).
+   *    `count` siz (eski ilova) — 60 tagacha, xuddi shu aralash bilan.
+   *  Bir ma'no — navbatda bir marta. Sonlar ma'no bo'yicha.
+   */
+  private async buildReviewQueue(userId: string, count: number | 'all' | null = null) {
     const now = new Date();
-    const { todayStart, tomorrowStart, dayAfter, dayKey } = this.dayBounds(now);
+    const { todayStart, tomorrowStart, dayAfter } = this.dayBounds(now);
     const reached = await this.reachedSql(userId);
 
     const progressQb = () => {
@@ -936,147 +769,145 @@ export class VocabularyLearnService {
       if (reached) qb.andWhere(reached[0], reached[1]);
       return qb;
     };
-
-    // Bir ma'no bir necha darsda bo'lsa — natija barcha nusxalarda bir xil (1792800000000 triggerlari),
-    // shuning uchun sanoq ma'no bo'yicha: book = kitob 1.1 va 1.2 da — 1 ta so'z
     const countMeanings = async (qb: ReturnType<typeof progressQb>) => {
       const r = await qb.select(`COUNT(DISTINCT ${MEANING_KEY_SQL()})::int`, 'n').getRawOne<{ n: number }>();
       return Number(r?.n ?? 0);
     };
 
-    const [due, doneToday, tomorrow, newDone, memoryRows] = await Promise.all([
+    // Yangi so'zlar: hali baholanmagan (FSRS holati yo'q)
+    const newQb = () => {
+      const qb = this.pairRepo
+        .createQueryBuilder('r')
+        .innerJoinAndSelect('r.vocabulary', 'src')
+        .innerJoinAndSelect('r.translation', 'trg')
+        .leftJoin('src.lesson', 'les')
+        .leftJoin(UserVocabularyProgress, 'p', 'p.pair_id = r.id AND p.user_id = :userId', { userId })
+        .where('src.lang = :lang', { lang: 'en' })
+        .andWhere('vocab_visible(:vsUser, src.lesson_id, src.set_no)', { vsUser: userId })
+        .andWhere('(p.id IS NULL OR p.fsrs_last_at IS NULL)');
+      if (reached) qb.andWhere(reached[0], reached[1]);
+      return qb;
+    };
+
+    const cap = count === 'all' ? 200 : count ?? 60;
+    const [dueRows, doneToday, tomorrow, newAvailable, memoryRows, tomorrowReturning] = await Promise.all([
+      // takror — eng past R birinchi; ma'no bo'yicha birinchi nusxa
       progressQb()
-        .andWhere('p.next_review_at IS NOT NULL')
+        .andWhere('p.fsrs_last_at IS NOT NULL')
         .andWhere('p.next_review_at < :tomorrowStart', { tomorrowStart })
-        .andWhere('p.srs_step < :lt', { lt: SRS_LONG_TERM_STEP })
-        .orderBy('p.srs_step', 'ASC')
-        .addOrderBy('p.nextReviewAt', 'ASC', 'NULLS FIRST')
-        .select(['p.id', 'p.pairId', 'p.nextReviewAt'])
-        .getMany(),
+        .select('p.pair_id', 'pairId')
+        .addSelect('p.next_review_at', 'nextReviewAt')
+        .addSelect(`${MEANING_KEY_SQL()}`, 'mk')
+        .addSelect('vocab_recall(p.fsrs_stability, p.fsrs_last_at, now())', 'recall')
+        .orderBy('recall', 'ASC')
+        .addOrderBy('p.next_review_at', 'ASC')
+        .getRawMany<{ pairId: string; nextReviewAt: Date; mk: string; recall: number }>(),
       countMeanings(progressQb().andWhere('p.last_reviewed_at >= :todayStart', { todayStart })),
       countMeanings(
-        progressQb().andWhere(
-          'p.next_review_at >= :tomorrowStart AND p.next_review_at < :dayAfter',
-          { tomorrowStart, dayAfter },
-        ),
+        progressQb().andWhere('p.next_review_at >= :tomorrowStart AND p.next_review_at < :dayAfter', {
+          tomorrowStart,
+          dayAfter,
+        }),
       ),
-      this.newToday(userId, dayKey),
-      // «So'zlaringiz xotirada»: SRS ga kirgan so'zlar pog'ona bo'yicha
-      progressQb()
-        .andWhere('(p.next_review_at IS NOT NULL OR p.srs_step > 0)')
-        .select('p.srs_step', 'step')
-        .addSelect(`COUNT(DISTINCT ${MEANING_KEY_SQL()})::int`, 'cnt')
-        .groupBy('p.srs_step')
-        .getRawMany<{ step: number; cnt: number }>(),
-    ]);
-    const memory = [0, 0, 0, 0, 0];
-    for (const r of memoryRows)
-      memory[Math.min(4, Math.max(0, Number(r.step)))] += Number(r.cnt);
-
-    const tomorrowReturning = await countMeanings(
-      progressQb().andWhere('p.last_reviewed_at >= :todayStart', { todayStart }).andWhere('p.srs_step = 0'),
-    );
-    const newLeft = Math.max(0, LEARN_RULES.reviewNewMax - newDone);
-
-    // Yangi so'zlar: hali SRS ga kirmagan (takrorlanmagan, sanasi yo'q), mustahkam emas.
-    // Avval Tanishuvda ko'rilganlari, keyin dars tartibida.
-    const newQb = this.pairRepo
-      .createQueryBuilder('r')
-      .innerJoinAndSelect('r.vocabulary', 'src')
-      .innerJoinAndSelect('r.translation', 'trg')
-      .leftJoin('src.lesson', 'les')
-      .leftJoin(
-        UserVocabularyProgress,
-        'p',
-        'p.pair_id = r.id AND p.user_id = :userId',
-        { userId },
-      )
-      .where('src.lang = :lang', { lang: 'en' })
-      .andWhere('vocab_visible(:vsUser, src.lesson_id, src.set_no)', {
-        vsUser: userId,
-      })
-      .andWhere(
-        "(p.id IS NULL OR (p.next_review_at IS NULL AND p.last_reviewed_at IS NULL AND p.srs_step = 0 AND p.status <> 'mastered'))",
-      )
-      .addSelect('CASE WHEN p.seen_at IS NULL THEN 1 ELSE 0 END', 'seen_rank')
-      .orderBy('seen_rank', 'ASC')
-      .addOrderBy('les.orderIndex', 'ASC')
-      .addOrderBy('src.orderIndex', 'ASC');
-    if (reached) newQb.andWhere(reached[0], reached[1]);
-    const [newAvailable, newPairs] = await Promise.all([
-      newQb
-        .clone()
-        .orderBy()
+      newQb()
         .select(`COUNT(DISTINCT ${MEANING_KEY_SQL()})::int`, 'n')
         .getRawOne<{ n: number }>()
         .then((r) => Number(r?.n ?? 0)),
-      newLeft > 0
-        ? newQb.limit(newLeft).getMany()
-        : Promise.resolve([] as VocabularyRelation[]),
+      // «So'zlaringiz xotirada»: S guruhlari [<2, <5, <14, <45, 45+ kun] (eski 5 pog'ona o'rnida)
+      progressQb()
+        .andWhere('p.fsrs_stability IS NOT NULL')
+        .select(
+          `CASE WHEN p.fsrs_stability < 2 THEN 0 WHEN p.fsrs_stability < 5 THEN 1 WHEN p.fsrs_stability < 14 THEN 2 WHEN p.fsrs_stability < 45 THEN 3 ELSE 4 END`,
+          'step',
+        )
+        .addSelect(`COUNT(DISTINCT ${MEANING_KEY_SQL()})::int`, 'cnt')
+        .groupBy('step')
+        .getRawMany<{ step: number; cnt: number }>(),
+      // bugun xato bilan baholangan — ertaga qaytadi
+      countMeanings(
+        progressQb()
+          .andWhere('p.fsrs_last_at >= :todayStart', { todayStart })
+          .andWhere('p.fsrs_last_grade = 1'),
+      ),
     ]);
+    const memory = [0, 0, 0, 0, 0];
+    for (const r of memoryRows) memory[Math.min(4, Math.max(0, Number(r.step)))] += Number(r.cnt);
 
-    const overdue = due.filter(
-      (d) => d.nextReviewAt && d.nextReviewAt < todayStart,
-    );
-    const dueIds = due.map((d) => d.pairId);
+    // ma'no bo'yicha bitta
+    const seenMk = new Set<string>();
+    const due = dueRows.filter((d) => (seenMk.has(d.mk) ? false : (seenMk.add(d.mk), true)));
+
+    // aralash: takror ≈70%, yangi ≈30% (biri yetmasa — ikkinchisidan)
+    const newWanted = Math.min(newAvailable, Math.max(Math.round(cap * 0.3), cap - due.length));
+    const dueTake = Math.min(due.length, cap - newWanted);
+    const newTake = Math.min(newAvailable, cap - dueTake);
+
+    const newPairs = newTake
+      ? await newQb()
+          .addSelect('CASE WHEN p.seen_at IS NULL THEN 1 ELSE 0 END', 'seen_rank')
+          .orderBy('seen_rank', 'ASC')
+          .addOrderBy('les.orderIndex', 'ASC')
+          .addOrderBy('src.orderIndex', 'ASC')
+          .limit(newTake * 2) // nusxalar (bir ma'no ikki darsda) uchun zaxira
+          .getMany()
+      : [];
+    const dueIds = due.slice(0, dueTake).map((d) => d.pairId);
     const duePairs = dueIds.length
-      ? await this.pairRepo.find({
-          where: { id: In(dueIds) },
-          relations: ['vocabulary', 'translation'],
-        })
+      ? await this.pairRepo.find({ where: { id: In(dueIds) }, relations: ['vocabulary', 'translation'] })
       : [];
     const dueMap = new Map(duePairs.map((p) => [p.id, p]));
-    const overdueSet = new Set(overdue.map((d) => d.pairId));
+    const overdueSet = new Set(due.filter((d) => new Date(d.nextReviewAt) < todayStart).map((d) => d.pairId));
 
-    const items: {
-      pair: VocabularyRelation;
-      kind: 'overdue' | 'due' | 'new';
-    }[] = [];
-    // Bir ma'no — navbatda bir marta (birinchi uchragan nusxa: eng kechikkani)
-    const queued = new Set<string>();
-    const firstOfMeaning = (pair: VocabularyRelation) => {
-      const mk = meaningKey(pair.vocabulary.word, pair.translation.word);
-      if (queued.has(mk)) return false;
-      queued.add(mk);
-      return true;
-    };
+    const dueItems: { pair: VocabularyRelation; kind: 'overdue' | 'due' | 'new' }[] = [];
     for (const id of dueIds) {
       const pair = dueMap.get(id);
-      if (pair && firstOfMeaning(pair))
-        items.push({ pair, kind: overdueSet.has(id) ? 'overdue' : 'due' });
+      if (pair) dueItems.push({ pair, kind: overdueSet.has(id) ? 'overdue' : 'due' });
     }
+    const newItems: { pair: VocabularyRelation; kind: 'new' }[] = [];
     for (const pair of newPairs) {
-      if (firstOfMeaning(pair)) items.push({ pair, kind: 'new' });
+      if (newItems.length >= newTake) break;
+      const mk = meaningKey(pair.vocabulary.word, pair.translation.word);
+      if (seenMk.has(mk)) continue;
+      seenMk.add(mk);
+      newItems.push({ pair, kind: 'new' });
+    }
+    // bir tekis aralashtirish: har takrordan keyin kerakli ulushda yangi so'z
+    const items: { pair: VocabularyRelation; kind: 'overdue' | 'due' | 'new' }[] = [];
+    const total = dueItems.length + newItems.length;
+    let di = 0;
+    let ni = 0;
+    for (let k = 0; k < total; k++) {
+      const wantNew = ni < newItems.length && (di >= dueItems.length || (ni + 1) / (k + 1) <= newItems.length / total);
+      if (wantNew) items.push(newItems[ni++]);
+      else items.push(dueItems[di++]);
     }
 
-    const dailyBudget = Math.max(0, LEARN_RULES.reviewDailyMax - doneToday);
-    const cappedItems = items.slice(0, dailyBudget);
-    const remaining = cappedItems.length;
-    const newCount = cappedItems.filter((i) => i.kind === 'new').length;
+    const dueCount = due.length;
+    const remaining = dueCount + newAvailable;
     return {
-      items: cappedItems,
+      items,
       summary: {
+        /** hammasi: takror + yangi (chegarasiz) */
         remaining,
         done: doneToday,
         total: doneToday + remaining,
-        overdue: cappedItems.filter((i) => i.kind === 'overdue').length,
-        dueToday: cappedItems.filter((i) => i.kind === 'due').length,
-        new: newCount,
+        /** vaqti kelgan takrorlar (hammasi, navbatga olinmaganlari ham) */
+        review: dueCount,
+        overdue: due.filter((d) => new Date(d.nextReviewAt) < todayStart).length,
+        dueToday: due.filter((d) => new Date(d.nextReviewAt) >= todayStart).length,
+        /** hali o'rganilmagan so'zlar (yetib kelgan darslar) */
+        new: newAvailable,
         newAvailable,
-        tomorrow:
-          tomorrow +
-          Math.min(
-            LEARN_RULES.reviewNewMax,
-            Math.max(0, newAvailable - newCount),
-          ),
+        tomorrow,
         /** taxminiy vaqt (~10 s karta) */
         minutes: Math.ceil((remaining * 10) / 60),
-        dailyMax: LEARN_RULES.reviewDailyMax,
-        newMax: LEARN_RULES.reviewNewMax,
-        /** pog'ona bo'yicha so'zlar: [1-kun, 3-kun, 7-kun, 30-kun, uzoq xotira] */
+        /** eski ilova maydonlari — chegara yo'q (2026-12-20), shu so'rovdagi son */
+        dailyMax: items.length,
+        newMax: newItems.length,
+        /** S guruhlari bo'yicha so'zlar: [< 2 kun, < 5, < 14, < 45, 45+] */
         memory,
-        /** ertangi lentada qaytadigan (bugun «Eslay olmadim») so'zlar */
-        tomorrowReturning: tomorrowReturning,
+        /** bugun xato bilan baholangan — ertaga qaytadi */
+        tomorrowReturning,
       },
     };
   }
@@ -1106,12 +937,12 @@ export class VocabularyLearnService {
       pairs.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
       return this.toWords(userId, pairs);
     }
-    // O'sish nuqtalari — avval shart (isGrowth bilan bir xil) bo'yicha FAQAT shu so'zlar id'si
+    // O'sish nuqtalari = «Qiyin» (vocab_mem_hard — isGrowth/wordMemory ning SQL nusxasi): FAQAT shu so'zlar id'si
     // olinadi; ilgari yetib kelgan darslarning hamma so'zi yuklanib JS'da filtrlanardi.
     const growthIds: { pair_id: string }[] = await this.progressRepo.query(
       `SELECT pair_id FROM user_vocabulary_progress
-        WHERE user_id = $1 AND wrong_attempts >= $2 AND status <> $3 AND growth_cleared = false`,
-      [userId, LEARN_RULES.growthMinWrong, VocabStatus.mastered],
+        WHERE user_id = $1 AND vocab_mem_hard(fsrs_stability, fsrs_last_at, fsrs_last_grade, now())`,
+      [userId],
     );
     if (!growthIds.length) return [];
     const pairs = await this.loadPairs(userId, {
@@ -1121,60 +952,9 @@ export class VocabularyLearnService {
     return this.toWords(userId, pairs);
   }
 
-  /**
-   * Juftlik statistikasi (o'qituvchi panelidagi «Urinish» / «Qiyinlik»):
-   * lenta va takror javoblari ham hisoblanadi, faqat coinli sinov emas.
-   */
-  private async bumpPairStats(stats: Map<string, { a: number; w: number }>) {
-    // BITTA so'rov (ilgari har so'z uchun alohida UPDATE ketma-ket edi — bir darsni birga
-    // ishlayotgan o'quvchilar bir xil qatorlarni navbat bilan kutib qolardi).
-    // id bo'yicha tartib — ikki parallel so'rov qatorlarni bir xil tartibda qulflaydi (deadlock yo'q).
-    const rows = [...stats].filter(([, v]) => v.a > 0).sort(([x], [y]) => (x < y ? -1 : 1));
-    if (!rows.length) return;
-    await this.pairRepo.query(
-      `UPDATE vocabulary_relations r
-          SET attempts = r.attempts + v.a,
-              wrong_attempts = r.wrong_attempts + v.w,
-              difficulty = (r.wrong_attempts + v.w)::float / GREATEST(r.attempts + v.a, 1)
-         FROM (SELECT unnest($1::uuid[]) AS id, unnest($2::int[]) AS a, unnest($3::int[]) AS w) v
-        WHERE r.id = v.id`,
-      [rows.map(([id]) => id), rows.map(([, v]) => v.a), rows.map(([, v]) => v.w)],
-    );
-  }
-
-  /**
-   * So'z progressini BITTA `INSERT … ON CONFLICT (user_id, pair_id) DO UPDATE` bilan yozadi.
-   * `repo.save([...])` har yozuv uchun alohida SELECT + INSERT/UPDATE qilardi, bir vaqtdagi
-   * ikki so'rovda yangi yozuv takror kiritilib unique xatosi ham berishi mumkin edi.
-   */
-  private async saveProgress(list: UserVocabularyProgress[]) {
-    if (!list.length) return;
-    // bir so'rovda bitta juftlik bir marta (ON CONFLICT bir qatorni ikki marta yangilay olmaydi)
-    const uniq = [...new Map(list.map((p) => [p.pairId, p])).values()];
-    await this.progressRepo.upsert(
-      uniq.map((p) => ({
-        userId: p.userId,
-        pairId: p.pairId,
-        status: p.status,
-        attempts: p.attempts,
-        wrongAttempts: p.wrongAttempts,
-        nextReviewAt: p.nextReviewAt,
-        srsStep: p.srsStep,
-        seenAt: p.seenAt,
-        lastReviewedAt: p.lastReviewedAt,
-        growthCleared: p.growthCleared,
-      })),
-      { conflictPaths: ['userId', 'pairId'], skipUpdateIfNoValuesChanged: false },
-    );
-  }
-
+  /** «O'sish nuqtalari» = «Qiyin» so'zlar (yagona qoida: memory/vocab-memory.ts → wordMemory) */
   private isGrowth(p: UserVocabularyProgress | undefined): boolean {
-    return (
-      !!p &&
-      p.wrongAttempts >= LEARN_RULES.growthMinWrong &&
-      p.status !== VocabStatus.mastered &&
-      !p.growthCleared
-    );
+    return !!p && wordMemory(p).label === 'hard';
   }
 
   /** Juftliklar: yetib kelgan darslar + o'quvchining lug'at to'plami, dars va so'z tartibida */
@@ -1278,21 +1058,6 @@ export class VocabularyLearnService {
     return new Map(list.map((p) => [p.pairId, p]));
   }
 
-  private newProgress(userId: string, pairId: string): UserVocabularyProgress {
-    return this.progressRepo.create({
-      userId,
-      pairId,
-      status: VocabStatus.new,
-      attempts: 0,
-      wrongAttempts: 0,
-      srsStep: 0,
-      seenAt: null,
-      lastReviewedAt: null,
-      growthCleared: false,
-      nextReviewAt: null,
-    });
-  }
-
   /**
    * Juftliklarni ilova kartasiga aylantiradi: misol, holat, saqlangan, izohlar soni.
    * `rich` (standart) — yana to'plam, boshqa ma'nolar, sinonim/antonim va eng yaxshi izoh
@@ -1367,6 +1132,7 @@ export class VocabularyLearnService {
         nextReviewAt: pr?.nextReviewAt ? new Date(pr.nextReviewAt).toISOString() : null,
         // Eski yozuvlarda last_attempt_at yo'q — takror vaqti yoki yozuv yangilangan payt
         lastAttemptAt: lastAttemptIso(pr),
+        memory: wordMemory(pr),
         // Barcha o'quvchilar bo'yicha urinishlar — `vocabulary_relations` da tayyor turadi
         // (bumpPairStats har javobda yangilaydi), user_vocabulary_progress SUM qilinmaydi.
         globalAttempts: Number(p.attempts ?? 0),
@@ -1407,7 +1173,8 @@ export class VocabularyLearnService {
                 r.id AS pair_id, src.word, trg.word AS translation, src.ipa, src.voice_file_id, src.lesson_id,
                 CASE WHEN u.number IS NULL THEN l.order_index::text ELSE u.number::text || '.' || l.order_index::text END AS code,
                 u.number AS u_no, l.order_index AS l_no, src.order_index AS s_no,
-                uvp.attempts AS my_attempts, uvp.wrong_attempts AS my_wrong
+                uvp.attempts AS my_attempts, uvp.wrong_attempts AS my_wrong,
+                uvp.fsrs_stability, uvp.fsrs_last_at, uvp.fsrs_last_grade, uvp.next_review_at
            FROM vocabulary_relations r
            JOIN vocabularys src ON src.id = r.vocabulary_id AND src.lang = 'en'
            JOIN vocabularys trg ON trg.id = r.translation_id
@@ -1423,7 +1190,6 @@ export class VocabularyLearnService {
       [userId, wordKeys, linkKeys, reached ? [...reached] : null],
     );
     const refOf = (r: any): LearnRef => {
-      const att = Number(r.my_attempts ?? 0);
       return {
         pairId: r.pair_id,
         word: r.word,
@@ -1432,7 +1198,8 @@ export class VocabularyLearnService {
         voiceFileId: r.voice_file_id ?? null,
         lessonId: r.lesson_id ?? null,
         lessonCode: r.code ?? null,
-        pct: att > 0 ? Math.round(((att - Number(r.my_wrong ?? 0)) / att) * 100) : null,
+        // mustahkamlik (yagona qoida: wordMemory)
+        pct: memOf(r).pct,
       };
     };
     const byKey = new Map<string, any>(rows.map((r) => [r.mk, r]));
@@ -1476,7 +1243,8 @@ export class VocabularyLearnService {
                 CASE WHEN u.number IS NULL THEN l.order_index::text ELSE u.number::text || '.' || l.order_index::text END AS code,
                 u.number AS u_no, l.order_index AS l_no, src.order_index AS s_no,
                 ($3::uuid[] IS NULL OR src.lesson_id = ANY($3::uuid[])) AS open,
-                uvp.status, uvp.attempts AS my_attempts, uvp.wrong_attempts AS my_wrong
+                uvp.status, uvp.attempts AS my_attempts, uvp.wrong_attempts AS my_wrong,
+                uvp.fsrs_stability, uvp.fsrs_last_at, uvp.fsrs_last_grade, uvp.next_review_at
            FROM vocabulary_relations r
            JOIN vocabularys src ON src.id = r.vocabulary_id AND src.lang = 'en'
            JOIN vocabularys trg ON trg.id = r.translation_id
@@ -1490,8 +1258,7 @@ export class VocabularyLearnService {
     );
     rows.sort((a, b) => Number(a.u_no ?? 1e9) - Number(b.u_no ?? 1e9) || Number(a.l_no) - Number(b.l_no) || Number(a.s_no) - Number(b.s_no));
     const items = rows.map((r) => {
-      const att = Number(r.my_attempts ?? 0);
-      const pct = att > 0 ? Math.round(((att - Number(r.my_wrong ?? 0)) / att) * 100) : null;
+      const m = memOf(r);
       return {
         pairId: r.pair_id,
         word: r.word,
@@ -1499,11 +1266,13 @@ export class VocabularyLearnService {
         imageUrl: r.image_url ?? null,
         lessonCode: r.code ?? null,
         status: (r.status as VocabStatus | null) ?? VocabStatus.new,
-        pct,
-        /** «Bilaman» — mustahkam yoki ≥80% */
-        known: r.status === VocabStatus.mastered || (pct !== null && att >= 2 && pct >= 80),
-        /** «Qiyin» — 2+ xato yoki <50% */
-        hard: Number(r.my_wrong ?? 0) >= LEARN_RULES.growthMinWrong || (pct !== null && pct < 50),
+        /** mustahkamlik (wordMemory) */
+        pct: m.pct,
+        memory: m,
+        /** «Bilaman» — mustahkam (coinli sinov) yoki wordMemory «known» */
+        known: r.status === VocabStatus.mastered || m.label === 'known',
+        /** «Qiyin» — wordMemory «hard» */
+        hard: m.label === 'hard',
       };
     });
     return {

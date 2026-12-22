@@ -63,4 +63,10 @@ export class TemplateAttempt extends BaseEntity {
 
   @Column({ type: 'timestamptz', name: 'answered_at', default: () => 'now()' })
   answeredAt: Date;
+
+  /** Shu urinishdagi javoblar: [{ id: exercise_items.id, a: javob, ok }] (2026-12-18 dan; eskilarida null) */
+  @Column({ type: 'jsonb', name: 'answers', nullable: true })
+  answers: AttemptAnswer[] | null;
 }
+
+export type AttemptAnswer = { id: string; a: string; ok: boolean };

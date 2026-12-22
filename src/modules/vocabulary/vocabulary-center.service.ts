@@ -351,15 +351,17 @@ export class VocabularyCenterService {
     oldKey: string,
     newKey: string,
   ) {
+    const res = await m.query(
+      `DELETE FROM vocabulary_meaning_links WHERE a_key = $1 OR b_key = $1 RETURNING id, a_key, b_key, kind`,
+      [oldKey],
+    );
+    // DELETE ... RETURNING da TypeORM (postgres) `[qatorlar, soni]` qaytaradi — qatorlar birinchi elementda
     const rows: {
       id: string;
       a_key: string;
       b_key: string;
       kind: VocabLinkKind;
-    }[] = await m.query(
-      `DELETE FROM vocabulary_meaning_links WHERE a_key = $1 OR b_key = $1 RETURNING id, a_key, b_key, kind`,
-      [oldKey],
-    );
+    }[] = Array.isArray(res?.[0]) ? res[0] : (res ?? []);
     for (const r of rows) {
       const other = r.a_key === oldKey ? r.b_key : r.a_key;
       if (other === newKey) continue;

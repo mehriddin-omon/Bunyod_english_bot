@@ -8,10 +8,8 @@ export const LEARN_RULES = {
   chunkSize: 10,
   /** shundan kam qoldiq oldingi bo'lakka qo'shiladi */
   chunkMinTail: 5,
-  /** «O'sish nuqtalari» ga tushish uchun xatolar soni */
-  growthMinWrong: 2,
-  reviewDailyMax: 30,
-  reviewNewMax: 10,
+  // (2026-12-20) growthMinWrong / reviewDailyMax / reviewNewMax olib tashlandi: «Qiyin» va takror navbati
+  // endi FSRS qoidasi bo'yicha (memory/vocab-memory.ts), kunlik chegara yo'q (Mehriddin qarori).
   /** Lenta ichida tez tekshiruv har shuncha kartadan keyin (ilova uchun) */
   quickCheckEvery: 6,
   /** O'zbekiston vaqti (UTC+5) — "bugun" chegarasi */

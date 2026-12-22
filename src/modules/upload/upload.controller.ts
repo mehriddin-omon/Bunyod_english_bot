@@ -12,6 +12,15 @@ import { ConfigService } from '@nestjs/config';
 import { diskStorage } from 'multer';
 import { extname, join, resolve, sep } from 'path';
 import * as fs from 'fs';
+import { Roles } from 'src/common/decorators/roles.decorator';
+import { Role } from 'src/common/utils/enum';
+
+/**
+ * Xavfsizlik (2026-12-18): audio/video/hujjat yuklash va har qanday almashtirish (PUT, eski faylni o'chiradi)
+ * faqat xodimlarga. O'quvchi faqat rasm yuklaydi (avatar, nosozlik skrinshoti) — POST /upload/image.
+ * Ilgari har qanday login qilgan o'quvchi 5 GB video yuklashi va `oldUrl` orqali istalgan faylni o'chirishi mumkin edi.
+ */
+const STAFF = [Role.superAdmin, Role.admin, Role.teacher, Role.subTeacher];
 
 const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const ALLOWED_AUDIO_TYPES = ['audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/wav', 'audio/webm'];
@@ -56,6 +65,7 @@ export class UploadController {
     }
   }
 
+  @Roles(...STAFF)
   @Post('audio')
   @UseInterceptors(
     FileInterceptor('file', {
@@ -75,6 +85,7 @@ export class UploadController {
     return { url: this.buildUrl('audio', file.filename) };
   }
 
+  @Roles(...STAFF)
   @Put('audio')
   @UseInterceptors(
     FileInterceptor('file', {
@@ -114,6 +125,7 @@ export class UploadController {
     return { url: this.buildUrl('images', file.filename) };
   }
 
+  @Roles(...STAFF)
   @Put('image')
   @UseInterceptors(
     FileInterceptor('file', {
@@ -134,6 +146,7 @@ export class UploadController {
     return { url: this.buildUrl('images', file.filename) };
   }
 
+  @Roles(...STAFF)
   @Post('video')
   @UseInterceptors(
     FileInterceptor('file', {
@@ -153,6 +166,7 @@ export class UploadController {
     return { url: this.buildUrl('videos', file.filename) };
   }
 
+  @Roles(...STAFF)
   @Put('video')
   @UseInterceptors(
     FileInterceptor('file', {
@@ -173,6 +187,7 @@ export class UploadController {
     return { url: this.buildUrl('videos', file.filename) };
   }
 
+  @Roles(...STAFF)
   @Post('document')
   @UseInterceptors(
     FileInterceptor('file', {
@@ -192,6 +207,7 @@ export class UploadController {
     return { url: this.buildUrl('documents', file.filename) };
   }
 
+  @Roles(...STAFF)
   @Put('document')
   @UseInterceptors(
     FileInterceptor('file', {

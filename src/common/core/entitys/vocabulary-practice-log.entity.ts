@@ -40,4 +40,15 @@ export class VocabularyPracticeLog {
 
   @Column({ type: 'boolean', name: 'correct' })
   correct: boolean;
+
+  // ── 2026-12-20: kelajakdagi FSRS optimizer va tahlil uchun (eski yozuvlarda null) ──
+  @Column({ type: 'uuid', name: 'user_id', nullable: true })
+  userId: string | null;
+
+  @Column({ type: 'timestamptz', name: 'created_at', nullable: true, default: () => 'now()' })
+  createdAt: Date | null;
+
+  /** Kunning baholangan (FSRS ga borgan) javobi */
+  @Column({ type: 'boolean', name: 'graded', nullable: true })
+  graded: boolean | null;
 }

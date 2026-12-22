@@ -14,6 +14,8 @@ import { ensureStudentAnswersMigrated } from './database/ensure-student-answers'
 import { ensureExercisesUnified } from './database/ensure-exercises-unified';
 import { ensureVocabSets } from './database/ensure-vocab-sets';
 import { ensureVocabMeaning } from './database/ensure-vocab-meaning';
+import { ensureVocabFsrs } from './database/ensure-vocab-fsrs';
+import { ensureHelpArticles } from './database/ensure-help-articles';
 import { ensureExerciseTemplates } from './database/ensure-exercise-templates';
 // import { UUIDInterceptor } from 'src/infrastructure';
 
@@ -44,6 +46,10 @@ export default class Application {
     await ensureVocabSets();
     // bir ma'no = bitta natija: vocab_meaning_key() va triggerlar (1792800000000)
     await ensureVocabMeaning();
+    // lug'at xotirasi (FSRS): SQL funksiyalari + bir martalik tiklash (1794100000000)
+    await ensureVocabFsrs();
+    // «Qanday ishlaydi» qo'llanmasi: birinchi maqolalar (jadval bo'sh bo'lsa)
+    await ensureHelpArticles();
 
     app.useStaticAssets(uploadsDir, { prefix: '/uploads' });
     const environment = config.NODE_ENV || 'development';

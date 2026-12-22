@@ -16,7 +16,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { touchLastSeen } from 'src/common/services/last-seen';
 import { ChatBus, ChatEvent, ChatPresence } from './chat-realtime';
-import { ChatService } from './chat.service';
+import { COMMUNITY_ROOM, ChatService } from './chat.service';
 
 function corsOrigin(): boolean | string[] {
   if (process.env.NODE_ENV !== 'production') return true;
@@ -53,6 +53,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
     this.bus.on('chat', (e: ChatEvent) => {
       if (!this.server) return;
       for (const id of e.recipients) this.server.to(`user:${id}`).emit(e.event, e.data);
+      for (const room of e.rooms ?? []) this.server.to(room).emit(e.event, e.data);
     });
   }
 
@@ -70,6 +71,9 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
       const payload: any = await this.jwt.verifyAsync(raw, { secret: config.JWT_ACCESS_SECRET });
       client.data.user = { sub: payload.sub, role: payload.role };
       await client.join(`user:${payload.sub}`);
+      // «EduStar hamjamiyati» — mehmon emas har kim (2026-12-19)
+      const [u]: any[] = await this.ds.query(`SELECT is_guest FROM users WHERE id = $1`, [payload.sub]);
+      if (u && !u.is_guest) await client.join(COMMUNITY_ROOM);
       const first = this.presence.add(payload.sub);
       // Ilova ochildi — «oxirgi faollik»
       touchLastSeen(this.ds, payload.sub, true);
@@ -101,6 +105,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
       const res = await this.chat.send(String(payload?.groupId ?? ''), user, {
         body,
         replyToId: typeof payload?.replyToId === 'string' ? payload.replyToId : undefined,
+        attachment: payload?.attachment && typeof payload.attachment === 'object' ? payload.attachment : undefined,
         clientId: typeof payload?.clientId === 'string' ? payload.clientId.slice(0, 64) : undefined,
       });
       return { ok: true, item: res.item };

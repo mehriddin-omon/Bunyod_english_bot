@@ -1,6 +1,7 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 import { BaseEntity } from './base.entity';
 import { User } from './user.entity';
+import { Lesson } from './lesson.entity';
 
 /** Kartadagi misol gap: inglizcha + o'zbekcha tarjima */
 export interface PhraseExample {
@@ -70,6 +71,17 @@ export class Phrase extends BaseEntity {
 
   @Column({ type: 'int', name: 'comment_count', default: 0 })
   commentCount: number;
+
+  /**
+   * (2026-12-20) Qaysi darsga tegishli. NULL — hammaga ko'rinadi (avvalgidek).
+   * Bor bo'lsa — faqat shu darsga yetib kelgan o'quvchiga; joriy dars iboralari kun bo'yicha almashadi.
+   */
+  @Column({ type: 'uuid', name: 'lesson_id', nullable: true })
+  lessonId: string | null;
+
+  @ManyToOne(() => Lesson, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'lesson_id' })
+  lesson: Lesson | null;
 
   @Column({ type: 'uuid', name: 'created_by', nullable: true })
   createdBy: string | null;

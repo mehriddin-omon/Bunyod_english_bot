@@ -3,12 +3,36 @@ import { BaseEntity } from './base.entity';
 import { User } from './user.entity';
 import { Group } from './group.entity';
 
-/** Guruhning umumiy chati (2026-11) — har guruhga bitta, avtomatik yaratiladi */
+export type ChatKind = 'group' | 'community';
+
+/** Rasm / GIF (2026-12-19). Matnsiz bo'lishi mumkin — `body` = '' */
+export interface ChatAttachment {
+  type: 'image' | 'gif';
+  url: string;
+  w?: number;
+  h?: number;
+}
+
+/**
+ * Guruhning umumiy chati (2026-11) — har guruhga bitta, avtomatik yaratiladi.
+ * 2026-12-19: `kind = 'community'` — «EduStar hamjamiyati» (barcha o'quvchilar), bitta qator, `groupId` = null.
+ */
 @Entity({ name: 'group_chats' })
 export class GroupChat extends BaseEntity {
   @Index({ unique: true })
-  @Column({ type: 'uuid', name: 'group_id' })
-  groupId: string;
+  @Column({ type: 'uuid', name: 'group_id', nullable: true })
+  groupId: string | null;
+
+  @Column({ type: 'varchar', length: 16, name: 'kind', default: 'group' })
+  kind: ChatKind;
+
+  /** O'quvchi uchun ikki xabar orasidagi soniya (0 — cheklovsiz) */
+  @Column({ type: 'int', name: 'slow_mode_sec', default: 0 })
+  slowModeSec: number;
+
+  /** O'quvchilar rasm/GIF yubora oladimi */
+  @Column({ type: 'boolean', name: 'students_media', default: false })
+  studentsMedia: boolean;
 
   @ManyToOne(() => Group, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'group_id' })
@@ -47,6 +71,9 @@ export class ChatMessage extends BaseEntity {
 
   @Column({ type: 'uuid', name: 'reply_to_id', nullable: true })
   replyToId: string | null;
+
+  @Column({ type: 'jsonb', name: 'attachment', nullable: true })
+  attachment: ChatAttachment | null;
 
   /** Ilova yuborgan vaqtinchalik id — takror yuborishdan saqlaydi */
   @Column({ type: 'varchar', name: 'client_id', nullable: true })

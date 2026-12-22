@@ -1,6 +1,7 @@
-import { Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { LessonsService } from './lessons.service';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { LessonsService, exLevelOf } from './lessons.service';
 import { StudentAnswersService, SubmittedAnswer } from './student-answers.service';
+import { LessonVideoViewsService } from './lesson-video-views.service';
 import { GuardService } from 'src/common/guard/jwt/jwt-auth.guard';
 import { RolesGuard } from 'src/common/guard/roles.guard';
 import { LessonAccessGuard } from 'src/common/guard/lesson-access.guard';
@@ -16,6 +17,7 @@ export class LessonsController {
   constructor(
     private readonly lessonsService: LessonsService,
     private readonly answersService: StudentAnswersService,
+    private readonly videoViews: LessonVideoViewsService,
   ) {}
 
   /** Eski payload ({itemId}) va yangisini ({questionId}) birdek qabul qiladi */
@@ -54,7 +56,7 @@ export class LessonsController {
     @Param('lessonId') lessonId: string,
     @Req() req: any,
   ) {
-    return this.lessonsService.getReadingContent(lessonId);
+    return this.lessonsService.getReadingContent(lessonId, exLevelOf(req.headers?.['x-ex-level']));
   }
 
   /** GET /lessons/units/:unitId/lessons/:lessonId/listening */
@@ -64,7 +66,7 @@ export class LessonsController {
     @Param('lessonId') lessonId: string,
     @Req() req: any,
   ) {
-    return this.lessonsService.getListeningContent(lessonId);
+    return this.lessonsService.getListeningContent(lessonId, exLevelOf(req.headers?.['x-ex-level']));
   }
 
   /** GET /lessons/:lessonId/pages */
@@ -88,11 +90,34 @@ export class LessonsController {
     return this.lessonsService.getLessonVideos(lessonId);
   }
 
+  /** GET /lessons/:lessonId/videos/views — o'quvchining shu darsdagi videolarni ko'rgan foizi */
+  @Get(':lessonId/videos/views')
+  @UseGuards(LessonAccessGuard)
+  async getVideoViews(@Param('lessonId') lessonId: string, @Req() req: any) {
+    return this.videoViews.forLesson(req.user.sub, lessonId);
+  }
+
+  /**
+   * POST /lessons/:lessonId/videos/:videoId/progress { watchedSec, durationSec } — haqiqatda ko'rilgan soniyalar
+   * (ilova sanaydi, oldinga sakrash kirmaydi). 85% dan keyin «ko'rildi». Qiymat faqat o'sadi.
+   */
+  @Post(':lessonId/videos/:videoId/progress')
+  @UseGuards(LessonAccessGuard)
+  async saveVideoProgress(
+    @Param('lessonId') lessonId: string,
+    @Param('videoId', ParseUUIDPipe) videoId: string,
+    @Body() body: { watchedSec?: number; durationSec?: number },
+    @Req() req: any,
+  ) {
+    return this.videoViews.saveProgress(req.user.sub, lessonId, videoId, body?.watchedSec, body?.durationSec);
+  }
+
   /** GET /lessons/:lessonId/blocks */
   @Get(':lessonId/blocks')
   @UseGuards(LessonAccessGuard)
-  async getLessonBlocks(@Param('lessonId') lessonId: string) {
-    return this.lessonsService.getLessonBlocks(lessonId);
+  async getLessonBlocks(@Param('lessonId') lessonId: string, @Req() req: any) {
+    // X-Ex-Level: ilova qaysi mashq imkoniyatlarini ko'rsata oladi (eski ilova yubormaydi → 1)
+    return this.lessonsService.getLessonBlocks(lessonId, exLevelOf(req.headers?.['x-ex-level']));
   }
 
   /**

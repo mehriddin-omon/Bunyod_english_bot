@@ -155,7 +155,7 @@ export class BlocksController {
   addExerciseGeneric(
     @Param('lessonId') lessonId: string,
     @Param('blockId') blockId: string,
-    @Body() dto: { title?: string; instructions?: string; exerciseType: string; settings?: Record<string, any> | null },
+    @Body() dto: { title?: string; instructions?: string; exerciseType: string; settings?: Record<string, any> | null; status?: 'draft' | 'published' },
   ) {
     return this.svc.addExercise(lessonId, blockId, dto);
   }

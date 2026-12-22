@@ -24,6 +24,8 @@ export class ChatPresence {
 export interface ChatEvent {
   /** Kimlarga yetkaziladi (guruh a'zolari + teacher) */
   recipients: string[];
+  /** Socket xonalari — masalan 'community' (hamjamiyat: barcha ulangan o'quvchi va xodimlar) */
+  rooms?: string[];
   event: string;
   data: unknown;
 }

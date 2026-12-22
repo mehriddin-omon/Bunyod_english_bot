@@ -10,6 +10,8 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import {
+  ChatAttachment,
+  ChatKind,
   ChatMessage,
   ChatReport,
   ChatReportStatus,
@@ -29,13 +31,31 @@ export interface ChatUser {
 
 interface ChatContext {
   chat: GroupChat;
+  /** Guruh id yoki COMMUNITY_ID */
   groupId: string;
+  kind: ChatKind;
   groupName: string;
   teacherId: string | null;
   isModerator: boolean;
 }
 
 const ADMIN_ROLES: string[] = [Role.admin, Role.superAdmin];
+const STAFF_ROLES: string[] = [Role.teacher, Role.subTeacher, Role.admin, Role.superAdmin];
+
+/** «EduStar hamjamiyati» — API dagi `groupId` (2026-12-19) */
+export const COMMUNITY_ID = 'community';
+/** Hamjamiyat socket xonasi (har bir mehmon bo'lmagan ulanish qo'shiladi) */
+export const COMMUNITY_ROOM = 'community';
+const COMMUNITY_NAME = 'EduStar hamjamiyati';
+/** Hamjamiyat o'quvchilarga yopiq soatlar (Toshkent, UTC+5): 22:00–07:00 */
+const QUIET_FROM = 22;
+const QUIET_TO = 7;
+/** Hamjamiyatda o'quvchi xabarida havola/telefon/username taqiqlanadi (bolalar xavfsizligi) */
+const LINK_RE = /(https?:\/\/|www\.|t\.me\/|\b[\w-]+\.(com|uz|ru|org|net|me|io)\b|@[a-z0-9_]{4,})/i;
+const PHONE_RE = /(\+?\d[\d\s\-()]{7,}\d)/;
+/** Faqat o'z serverimizdagi rasm (POST /upload/image) */
+const IMAGE_URL_RE = /^(https?:\/\/[^/\s]+)?\/uploads\/images\/[\w.-]+$/i;
+const MEDIA_FALLBACK = '📷 Rasm';
 /** O'z xabarini tahrirlash/o'chirish muddati */
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
 /** Bitta chat bo'yicha bir userga push oralig'i */
@@ -91,24 +111,28 @@ export class ChatService {
                   AND m.created_at > COALESCE((SELECT r.last_read_at FROM chat_reads r WHERE r.chat_id = c.id AND r.user_id = $1), '-infinity'::timestamptz)
                   AND NOT EXISTS (SELECT 1 FROM chat_user_blocks b WHERE b.user_id = $1 AND b.blocked_user_id = m.sender_id)
               )::int AS unread,
-              lm.body AS last_body, lm.created_at AS last_at, lu.first_name AS last_sender
+              COALESCE(NULLIF(lm.body, ''), CASE WHEN lm.attachment IS NOT NULL THEN '${MEDIA_FALLBACK}' END) AS last_body,
+              lm.created_at AS last_at, lu.first_name AS last_sender
          FROM group_chats c
          JOIN groups g ON g.id = c.group_id
          LEFT JOIN LATERAL (
-           SELECT m.body, m.created_at, m.sender_id FROM chat_messages m
+           SELECT m.body, m.attachment, m.created_at, m.sender_id FROM chat_messages m
             WHERE m.chat_id = c.id AND m.deleted_at IS NULL
             ORDER BY m.created_at DESC LIMIT 1
          ) lm ON true
          LEFT JOIN users lu ON lu.id = lm.sender_id
-        WHERE ${groupFilter}
+        WHERE ${groupFilter} AND c.kind = 'group'
         ORDER BY COALESCE(lm.created_at, c.created_at) DESC
         LIMIT 100`,
       [user.sub],
     );
     const accepted: any[] = await this.ds.query(`SELECT chat_rules_accepted_at FROM users WHERE id = $1`, [user.sub]);
+    const community = await this.communitySummary(user);
     return {
       isGuest: false,
       rulesAccepted: !!accepted?.[0]?.chat_rules_accepted_at,
+      /** «EduStar hamjamiyati» — alohida (1.4.0 ilova `chats` ni o'qiydi, unga aralashmaydi) */
+      community,
       chats: rows
         .filter((r) => r.is_enabled || r.teacher_id === user.sub || isAdmin)
         .map((r) => ({
@@ -124,6 +148,52 @@ export class ChatService {
           lastMessage: r.last_at ? { body: r.last_body, senderName: r.last_sender, createdAt: r.last_at } : null,
         })),
     };
+  }
+
+  /** Hamjamiyat qatori: o'qilmaganlar, oxirgi xabar */
+  private async communitySummary(user: ChatUser) {
+    const chat = await this.communityChat();
+    if (!chat.isEnabled && !STAFF_ROLES.includes(user.role)) return null;
+    const [r]: any[] = await this.ds.query(
+      `SELECT (SELECT COUNT(*) FROM chat_messages m
+                WHERE m.chat_id = $1 AND m.deleted_at IS NULL AND m.sender_id <> $2
+                  AND m.created_at > COALESCE((SELECT r.last_read_at FROM chat_reads r WHERE r.chat_id = $1 AND r.user_id = $2), now() - interval '7 days')
+                  AND NOT EXISTS (SELECT 1 FROM chat_user_blocks b WHERE b.user_id = $2 AND b.blocked_user_id = m.sender_id)
+              )::int AS unread,
+              lm.body AS last_body, lm.attachment AS last_att, lm.created_at AS last_at, lu.first_name AS last_sender
+         FROM (SELECT 1) x
+         LEFT JOIN LATERAL (
+           SELECT m.body, m.attachment, m.created_at, m.sender_id FROM chat_messages m
+            WHERE m.chat_id = $1 AND m.deleted_at IS NULL ORDER BY m.created_at DESC LIMIT 1
+         ) lm ON true
+         LEFT JOIN users lu ON lu.id = lm.sender_id`,
+      [chat.id, user.sub],
+    );
+    return {
+      chatId: chat.id,
+      groupId: COMMUNITY_ID,
+      groupName: COMMUNITY_NAME,
+      unreadCount: Number(r?.unread) || 0,
+      isEnabled: chat.isEnabled,
+      teacherOnly: chat.teacherOnly,
+      isModerator: STAFF_ROLES.includes(user.role),
+      lastMessage: r?.last_at
+        ? { body: r.last_body || (r.last_att ? MEDIA_FALLBACK : ''), senderName: r.last_sender, createdAt: r.last_at }
+        : null,
+    };
+  }
+
+  private async communityChat(): Promise<GroupChat> {
+    let chat = await this.chatRepo.findOne({ where: { kind: 'community' } });
+    if (!chat) {
+      await this.ds.query(
+        `INSERT INTO group_chats (kind, group_id, is_enabled, teacher_only, slow_mode_sec) VALUES ('community', NULL, true, true, 30)
+         ON CONFLICT DO NOTHING`,
+      );
+      chat = await this.chatRepo.findOne({ where: { kind: 'community' } });
+    }
+    if (!chat) throw new NotFoundException('Hamjamiyat topilmadi');
+    return chat;
   }
 
   async acceptRules(user: ChatUser) {
@@ -174,6 +244,11 @@ export class ChatService {
         mutedUntil: restriction && restriction.mutedUntil > new Date() ? restriction.mutedUntil : null,
         lastReadAt: read?.last_read_at ?? null,
         canWrite: this.canWrite(ctx, restriction),
+        kind: ctx.kind,
+        slowModeSec: ctx.chat.slowModeSec,
+        studentsMedia: ctx.chat.studentsMedia,
+        canSendMedia: this.canSendMedia(ctx),
+        quietHours: ctx.kind === 'community' ? { from: QUIET_FROM, to: QUIET_TO } : null,
       },
     };
   }
@@ -181,7 +256,9 @@ export class ChatService {
   async send(groupId: string, user: ChatUser, dto: SendMessageDto) {
     const ctx = await this.context(groupId, user);
     const body = (dto.body ?? '').trim();
-    if (!body) throw new BadRequestException("Xabar bo'sh");
+    const attachment = this.cleanAttachment(dto.attachment);
+    if (!body && !attachment) throw new BadRequestException("Xabar bo'sh");
+    if (attachment && !this.canSendMedia(ctx)) throw new ForbiddenException('Bu chatda rasm yuborish yoqilmagan');
     if (!ctx.chat.isEnabled && !ctx.isModerator) throw new ForbiddenException('Chat vaqtincha yopiq');
     if (ctx.chat.teacherOnly && !ctx.isModerator) throw new ForbiddenException("Hozir faqat o'qituvchi yoza oladi");
     const restriction = await this.restrictionRepo.findOne({ where: { chatId: ctx.chat.id, userId: user.sub } });
@@ -198,6 +275,10 @@ export class ChatService {
       if (dup) return { item: await this.loadMessage(dup.id, ctx) };
     }
     this.checkRate(user.sub);
+    if (!ctx.isModerator) {
+      await this.checkSlowMode(ctx, user.sub);
+      if (ctx.kind === 'community') this.checkCommunityText(body);
+    }
 
     let replyTo: ChatMessage | null = null;
     if (dto.replyToId) {
@@ -210,6 +291,7 @@ export class ChatService {
         chatId: ctx.chat.id,
         senderId: user.sub,
         body,
+        attachment,
         replyToId: replyTo?.id ?? null,
         clientId: dto.clientId ?? null,
       }),
@@ -218,8 +300,10 @@ export class ChatService {
     await this.touchRead(ctx.chat.id, user.sub, saved.createdAt);
 
     const item = await this.loadMessage(saved.id, ctx);
+    await this.publish(ctx, 'message:new', { groupId: ctx.groupId, item });
+    // Hamjamiyatda push yo'q (minglab odam) — faqat ilova ichida
+    if (ctx.kind === 'community') return { item };
     const members = await this.memberIds(ctx);
-    this.bus.publish({ recipients: members, event: 'message:new', data: { groupId: ctx.groupId, item } });
     void this.pushNewMessage(ctx, members, user.sub, item, replyTo?.senderId ?? null).catch((e) =>
       this.logger.warn(`Chat push: ${(e as Error).message}`),
     );
@@ -240,7 +324,7 @@ export class ChatService {
     m.editedAt = new Date();
     await this.msgRepo.save(m);
     const item = await this.loadMessage(m.id, ctx);
-    this.bus.publish({ recipients: await this.memberIds(ctx), event: 'message:updated', data: { groupId: ctx.groupId, item } });
+    await this.publish(ctx, 'message:updated', { groupId: ctx.groupId, item });
     return { item };
   }
 
@@ -317,6 +401,7 @@ export class ChatService {
 
   async members(groupId: string, user: ChatUser) {
     const ctx = await this.context(groupId, user);
+    if (ctx.kind === 'community') return this.communityStaff();
     const rows: any[] = await this.ds.query(
       `SELECT u.id, u.first_name, u.last_name, u.avatar_url, u.role,
               r.muted_until
@@ -343,11 +428,22 @@ export class ChatService {
 
   async updateSettings(groupId: string, user: ChatUser, dto: ChatSettingsDto) {
     const ctx = await this.moderatorContext(groupId, user);
+    if (ctx.kind === 'community' && !ADMIN_ROLES.includes(user.role)) {
+      throw new ForbiddenException("Hamjamiyat sozlamalarini faqat admin o'zgartiradi");
+    }
     if (dto.isEnabled !== undefined) ctx.chat.isEnabled = dto.isEnabled;
     if (dto.teacherOnly !== undefined) ctx.chat.teacherOnly = dto.teacherOnly;
+    if (dto.slowModeSec !== undefined) ctx.chat.slowModeSec = dto.slowModeSec;
+    if (dto.studentsMedia !== undefined && ctx.kind === 'group') ctx.chat.studentsMedia = dto.studentsMedia;
     await this.chatRepo.save(ctx.chat);
-    const data = { groupId: ctx.groupId, isEnabled: ctx.chat.isEnabled, teacherOnly: ctx.chat.teacherOnly };
-    this.bus.publish({ recipients: await this.memberIds(ctx), event: 'chat:settings', data });
+    const data = {
+      groupId: ctx.groupId,
+      isEnabled: ctx.chat.isEnabled,
+      teacherOnly: ctx.chat.teacherOnly,
+      slowModeSec: ctx.chat.slowModeSec,
+      studentsMedia: ctx.chat.studentsMedia,
+    };
+    await this.publish(ctx, 'chat:settings', data);
     return data;
   }
 
@@ -360,13 +456,15 @@ export class ChatService {
     ctx.chat.pinnedMessageId = messageId;
     await this.chatRepo.save(ctx.chat);
     const pinned = messageId ? await this.loadMessage(messageId, ctx) : null;
-    this.bus.publish({ recipients: await this.memberIds(ctx), event: 'chat:pinned', data: { groupId: ctx.groupId, pinned } });
+    await this.publish(ctx, 'chat:pinned', { groupId: ctx.groupId, pinned });
     return { pinned };
   }
 
   async restrict(groupId: string, user: ChatUser, targetId: string, hours: number) {
     const ctx = await this.moderatorContext(groupId, user);
     if (targetId === ctx.teacherId) throw new BadRequestException("O'qituvchini cheklab bo'lmaydi");
+    const [t]: any[] = await this.ds.query(`SELECT role FROM users WHERE id = $1`, [targetId]);
+    if (t && STAFF_ROLES.includes(t.role)) throw new BadRequestException("Xodimni cheklab bo'lmaydi");
     const until = new Date(Date.now() + hours * 3600 * 1000);
     await this.ds.query(
       `INSERT INTO chat_restrictions (chat_id, user_id, muted_until, created_by)
@@ -451,6 +549,7 @@ export class ChatService {
   async typingRecipients(groupId: string, user: ChatUser): Promise<string[] | null> {
     try {
       const ctx = await this.context(groupId, user);
+      if (ctx.kind === 'community') return null; // ko'p odam — «yozmoqda» ko'rsatilmaydi
       return (await this.memberIds(ctx)).filter((id) => id !== user.sub);
     } catch {
       return null;
@@ -477,6 +576,13 @@ export class ChatService {
   // ── Ichki ────────────────────────────────────────────────────────────────
 
   private async context(groupId: string, user: ChatUser): Promise<ChatContext> {
+    if (groupId === COMMUNITY_ID) {
+      if (await this.isGuest(user.sub)) throw new ForbiddenException("Mehmon rejimida hamjamiyat yopiq");
+      const chat = await this.communityChat();
+      const isModerator = STAFF_ROLES.includes(user.role);
+      if (!chat.isEnabled && !isModerator) throw new ForbiddenException('Hamjamiyat vaqtincha yopiq');
+      return { chat, groupId: COMMUNITY_ID, kind: 'community', groupName: COMMUNITY_NAME, teacherId: null, isModerator };
+    }
     const rows: any[] = await this.ds.query(
       `SELECT g.id, g.name, g.teacher_id,
               EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = g.id AND gm.user_id = $2) AS is_member,
@@ -490,14 +596,14 @@ export class ChatService {
     const isModerator = g.teacher_id === user.sub || ADMIN_ROLES.includes(user.role);
     if (!isModerator && (!g.is_member || g.is_guest)) throw new ForbiddenException("Siz bu guruh a'zosi emassiz");
 
-    let chat = await this.chatRepo.findOne({ where: { groupId } });
+    let chat = await this.chatRepo.findOne({ where: { groupId, kind: 'group' } });
     if (!chat) {
       await this.ds.query(`INSERT INTO group_chats (group_id) VALUES ($1) ON CONFLICT DO NOTHING`, [groupId]);
-      chat = await this.chatRepo.findOne({ where: { groupId } });
+      chat = await this.chatRepo.findOne({ where: { groupId, kind: 'group' } });
     }
     if (!chat) throw new NotFoundException('Chat topilmadi');
     if (!chat.isEnabled && !isModerator) throw new ForbiddenException('Chat vaqtincha yopiq');
-    return { chat, groupId: g.id, groupName: g.name, teacherId: g.teacher_id ?? null, isModerator };
+    return { chat, groupId: g.id, kind: 'group', groupName: g.name, teacherId: g.teacher_id ?? null, isModerator };
   }
 
   private async moderatorContext(groupId: string, user: ChatUser) {
@@ -509,7 +615,74 @@ export class ChatService {
   private canWrite(ctx: ChatContext, restriction: ChatRestriction | null): boolean {
     if (ctx.isModerator) return true;
     if (!ctx.chat.isEnabled || ctx.chat.teacherOnly) return false;
+    if (ctx.kind === 'community' && this.isQuiet()) return false;
     return !(restriction && restriction.mutedUntil > new Date());
+  }
+
+  private canSendMedia(ctx: ChatContext): boolean {
+    if (ctx.isModerator) return true;
+    return ctx.kind === 'group' && ctx.chat.studentsMedia;
+  }
+
+  /** Toshkent vaqti bo'yicha hamjamiyat yopiq soatlari */
+  private isQuiet(now = new Date()): boolean {
+    const h = (now.getUTCHours() + 5) % 24;
+    return h >= QUIET_FROM || h < QUIET_TO;
+  }
+
+  private checkCommunityText(body: string) {
+    if (this.isQuiet()) throw new ForbiddenException(`Hamjamiyat ${QUIET_FROM}:00–0${QUIET_TO}:00 da dam oladi`);
+    if (LINK_RE.test(body)) throw new BadRequestException("Hamjamiyatda havola va username yozib bo'lmaydi");
+    if (PHONE_RE.test(body)) throw new BadRequestException("Hamjamiyatda telefon raqam yozib bo'lmaydi");
+  }
+
+  private async checkSlowMode(ctx: ChatContext, userId: string) {
+    const sec = ctx.chat.slowModeSec;
+    if (!sec) return;
+    const [r]: any[] = await this.ds.query(
+      `SELECT EXTRACT(EPOCH FROM (now() - MAX(created_at)))::int AS ago FROM chat_messages WHERE chat_id = $1 AND sender_id = $2`,
+      [ctx.chat.id, userId],
+    );
+    const ago = r?.ago;
+    if (ago != null && ago < sec) {
+      throw new HttpException(`Sekin rejim: ${sec - ago} soniyadan keyin yozing`, HttpStatus.TOO_MANY_REQUESTS);
+    }
+  }
+
+  private cleanAttachment(a: SendMessageDto['attachment']): ChatAttachment | null {
+    if (!a) return null;
+    const raw = typeof a.url === 'string' ? a.url.trim() : '';
+    if (!IMAGE_URL_RE.test(raw)) throw new BadRequestException("Rasm manzili noto'g'ri");
+    // Faqat nisbiy yo'l saqlanadi — boshqa domendagi «/uploads/images/…» ham o'z serverimizga ishora qiladi
+    const url = raw.replace(/^https?:\/\/[^/]+/i, '');
+    const type = a.type === 'gif' || /\.gif$/i.test(url) ? 'gif' : 'image';
+    const dim = (v: unknown) => (typeof v === 'number' && v > 0 && v < 20000 ? Math.round(v) : undefined);
+    return { type, url, w: dim(a.w), h: dim(a.h) };
+  }
+
+  /** Hamjamiyat — xonaga, guruh — a'zolarga */
+  private async publish(ctx: ChatContext, event: string, data: unknown) {
+    if (ctx.kind === 'community') this.bus.publish({ recipients: [], rooms: [COMMUNITY_ROOM], event, data });
+    else this.bus.publish({ recipients: await this.memberIds(ctx), event, data });
+  }
+
+  /** Hamjamiyat «a'zolari» ro'yxati — faqat xodimlar (minglab o'quvchi ro'yxati kerak emas) */
+  private async communityStaff() {
+    const rows: any[] = await this.ds.query(
+      `SELECT u.id, u.first_name, u.last_name, u.avatar_url FROM users u
+        WHERE u.is_active = true AND u.role = ANY($1::text[]) ORDER BY u.first_name ASC LIMIT 100`,
+      [STAFF_ROLES],
+    );
+    const list = rows.map((r) => ({
+      id: r.id,
+      firstName: r.first_name,
+      lastName: r.last_name,
+      avatarUrl: r.avatar_url ?? null,
+      isTeacher: true,
+      online: this.presence.isOnline(r.id),
+      mutedUntil: null,
+    }));
+    return { members: list, onlineCount: list.filter((m) => m.online).length };
   }
 
   private async memberIds(ctx: ChatContext): Promise<string[]> {
@@ -550,16 +723,16 @@ export class ChatService {
     if (ctx.chat.pinnedMessageId === m.id) {
       ctx.chat.pinnedMessageId = null;
       await this.chatRepo.save(ctx.chat);
-      this.bus.publish({ recipients: await this.memberIds(ctx), event: 'chat:pinned', data: { groupId: ctx.groupId, pinned: null } });
+      await this.publish(ctx, 'chat:pinned', { groupId: ctx.groupId, pinned: null });
     }
     const item = await this.loadMessage(m.id, ctx);
-    this.bus.publish({ recipients: await this.memberIds(ctx), event: 'message:deleted', data: { groupId: ctx.groupId, item } });
+    await this.publish(ctx, 'message:deleted', { groupId: ctx.groupId, item });
   }
 
   private selectMessages(): string {
-    return `SELECT m.id, m.chat_id, m.body, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.client_id,
+    return `SELECT m.id, m.chat_id, m.body, m.attachment, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.client_id,
                    s.id AS sender_id, s.first_name, s.last_name, s.avatar_url, s.role,
-                   rm.id AS reply_id, rm.body AS reply_body, rm.deleted_at AS reply_deleted,
+                   rm.id AS reply_id, rm.body AS reply_body, rm.attachment AS reply_att, rm.deleted_at AS reply_deleted,
                    rs.first_name AS reply_first, rs.last_name AS reply_last
               FROM chat_messages m
               JOIN users s ON s.id = m.sender_id
@@ -577,7 +750,11 @@ export class ChatService {
     return {
       id: r.id,
       groupId: ctx.groupId,
-      body: deleted ? null : r.body,
+      // 1.4.0 ilova faqat `body` ni ko'rsatadi — matnsiz rasmda «📷 Rasm»
+      body: deleted ? null : r.body || (r.attachment ? MEDIA_FALLBACK : ''),
+      /** Rasm izohi (matn) — yangi ilova `body` o'rniga shuni ko'rsatadi */
+      text: deleted ? null : r.body || '',
+      attachment: deleted ? null : (r.attachment ?? null),
       deleted,
       deletedByModerator: deleted && r.deleted_by !== r.sender_id,
       createdAt: r.created_at,
@@ -588,12 +765,12 @@ export class ChatService {
         firstName: r.first_name,
         lastName: r.last_name,
         avatarUrl: r.avatar_url ?? null,
-        isTeacher: r.sender_id === ctx.teacherId || ['teacher', 'admin', 'superAdmin'].includes(r.role),
+        isTeacher: r.sender_id === ctx.teacherId || STAFF_ROLES.includes(r.role),
       },
       replyTo: r.reply_id
         ? {
             id: r.reply_id,
-            body: r.reply_deleted ? null : r.reply_body,
+            body: r.reply_deleted ? null : r.reply_body || (r.reply_att ? MEDIA_FALLBACK : ''),
             deleted: !!r.reply_deleted,
             senderName: `${r.reply_first ?? ''} ${r.reply_last ?? ''}`.trim(),
           }
@@ -631,7 +808,7 @@ export class ChatService {
     await this.notifications.notify(final, {
       type: NotificationType.message,
       title: ctx.groupName,
-      body: `${name}: ${String(item?.body ?? '').slice(0, 140)}`,
+      body: `${name}: ${String(item?.body || MEDIA_FALLBACK).slice(0, 140)}`,
       action: { type: 'chat', id: ctx.groupId, label: ctx.groupName },
       channel: 'chat',
       preference: 'groupChat',

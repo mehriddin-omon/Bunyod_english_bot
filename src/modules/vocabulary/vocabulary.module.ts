@@ -26,6 +26,7 @@ import { VocabularyCommentsController, VocabularyCommentsTeacherController } fro
 import { NotificationsModule } from '../notifications/notifications.module';
 import { VocabularyService } from './vocabulary.service';
 import { VocabularyCoinTestService } from './vocabulary-coin-test.service';
+import { VocabAnswerService } from './memory/vocab-answer.service';
 import { VocabularyStudentController } from './vocabulary-student.controller';
 import { VocabularyTeacherController } from './vocabulary-teacher.controller';
 import { TtsModule } from '../tts/tts.module';
@@ -67,7 +68,7 @@ import { LessonScoreModule } from 'src/common/services/lesson-score.module';
       VocabularyMeaningLink,
     ]),
   ],
-  providers: [VocabularyService, VocabularyCoinTestService, VocabularyCommentsService, VocabularyLearnService, VocabularyCenterService],
+  providers: [VocabAnswerService, VocabularyService, VocabularyCoinTestService, VocabularyCommentsService, VocabularyLearnService, VocabularyCenterService],
   controllers: [
     VocabularyStudentController,
     VocabularyLearnController,
@@ -76,6 +77,6 @@ import { LessonScoreModule } from 'src/common/services/lesson-score.module';
     VocabularyCommentsTeacherController,
     VocabularyCenterController,
   ],
-  exports: [VocabularyService, VocabularyCoinTestService, VocabularyCommentsService, VocabularyLearnService],
+  exports: [VocabAnswerService, VocabularyService, VocabularyCoinTestService, VocabularyCommentsService, VocabularyLearnService],
 })
 export class VocabularyModule {}

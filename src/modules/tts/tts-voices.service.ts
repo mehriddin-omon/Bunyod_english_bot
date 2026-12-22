@@ -15,12 +15,14 @@ import { ElevenLabsClient } from './elevenlabs.client';
 export const TTS_VOICE_LIMIT = 30;
 
 /** Ovoz tanlanadigan bo'limlar. Yangisi (reading, listening, speaking) shu ro'yxatga qo'shiladi. */
-export const TTS_SECTIONS = ['vocabulary', 'reading'] as const;
+export const TTS_SECTIONS = ['vocabulary', 'reading', 'ai_dino_male', 'ai_dino_female'] as const;
 export type TtsSection = (typeof TTS_SECTIONS)[number];
 
 export const TTS_SECTION_LABELS: Record<TtsSection, string> = {
   vocabulary: "Lug'at ovozi",
   reading: 'Reading ovozi',
+  ai_dino_male: 'Professor Dino — erkak ovozi',
+  ai_dino_female: 'Professor Dino — ayol ovozi',
 };
 
 export interface VoiceInput {
@@ -97,6 +99,24 @@ export class TtsVoicesService implements OnModuleInit {
     }
     this.cache.set(section, { voiceId, at: Date.now() });
     return voiceId;
+  }
+
+  /**
+   * PROFESSOR DINO ovozi (2026-12-21). Kodda ovoz ID'si YO'Q — tartib:
+   *   1) teacher «AI» sahifasida tanlangan `ai_dino_male` / `ai_dino_female` bo'lim ovozi;
+   *   2) ro'yxatdagi shu jinsdagi birinchi ovoz (`tts_voices.gender`);
+   *   3) lug'at ovozi; 4) null (chaqiruvchi `ELEVENLABS_VOICE_ID` ga tushadi).
+   */
+  async voiceIdForDino(gender: 'male' | 'female'): Promise<string | null> {
+    const own = await this.voiceIdForSection(gender === 'female' ? 'ai_dino_female' : 'ai_dino_male');
+    if (own) return own;
+    try {
+      const byGender = await this.voices.findOne({ where: { gender }, order: { createdAt: 'ASC' } });
+      if (byGender) return byGender.voiceId;
+    } catch (err) {
+      this.logger.warn(`Dino ovozi o'qilmadi: ${(err as Error).message}`);
+    }
+    return this.voiceIdForSection('vocabulary');
   }
 
   // ─── Ovozlar ─────────────────────────────────────────────────────────────

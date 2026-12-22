@@ -209,8 +209,33 @@ const NOTES_1_4_0: ReleaseNote[] = [
   },
 ];
 
+/** 1.5.0 — yangi dizayn, yagona Chat, lug'at xotirasi, yangi mashq turlari (2026-12) */
+const NOTES_1_5_0: ReleaseNote[] = [
+  {
+    icon: 'star',
+    title: "Yangi ko'rinish",
+    text: "Bosh sahifa, darslar, lug'at va profil yangi dizaynda.",
+  },
+  {
+    icon: 'chat',
+    title: 'Yagona Chat',
+    text: "Ustoz, guruh va EduStar hamjamiyati bilan yozishmalar endi bitta joyda.",
+  },
+  {
+    icon: 'dictionary',
+    title: "Aqlli lug'at",
+    text: "Ilova har so'zni qanchalik eslab qolganingizni hisoblab, takrorlash vaqtini o'zi tanlaydi.",
+  },
+  {
+    icon: 'lesson',
+    title: 'Yangi mashqlar',
+    text: "Darslarda jadval, ro'yxatdan tanlash va ochiq javobli mashqlar paydo bo'ladi.",
+  },
+];
+
 /** versionCode 12 — 1.2.4 ning 2-build'i (2026-12-01, Play'da bor), shuning uchun 1.3.0 = 13. */
 export const ANDROID_RELEASES: AppRelease[] = [
+  { versionCode: 15, versionName: '1.5.0', notes: NOTES_1_5_0 },
   { versionCode: 14, versionName: '1.4.0', notes: NOTES_1_4_0 },
   { versionCode: 13, versionName: '1.3.0', notes: NOTES_1_3_0 },
   { versionCode: 12, versionName: '1.2.4', notes: NOTES_1_2_4 },
