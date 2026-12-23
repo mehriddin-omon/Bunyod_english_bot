@@ -38,6 +38,16 @@ export class ExerciseDocumentsController {
     return this.svc.remove(lessonId, blockId, screen);
   }
 
+  /** Dars ro'yxati tartibi: { exerciseIds, layout? (Grammar), documents: [{ screen, position }] } */
+  @Put('order')
+  saveOrder(
+    @Param('lessonId') lessonId: string,
+    @Param('blockId') blockId: string,
+    @Body() body: { exerciseIds?: unknown; layout?: unknown; documents?: unknown },
+  ) {
+    return this.svc.saveOrder(lessonId, blockId, body);
+  }
+
   /** Dars ro'yxatidagi «Nashr / Qoralama»: { status, screen? , exerciseIds? } */
   @Put('status')
   setStatus(

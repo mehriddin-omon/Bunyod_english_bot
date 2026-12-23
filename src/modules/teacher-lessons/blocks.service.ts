@@ -307,11 +307,18 @@ export class BlocksService {
         // Teng orderIndex bo'lsa (eski ma'lumotda takrorlar bor) — yaratilish tartibi: veb va ilova bir xil ko'rsatadi
         order: { orderIndex: 'ASC', createdAt: 'ASC' },
       }),
-      this.docRepo.find({ where: { blockId }, select: ['id', 'screen', 'title', 'status', 'synced', 'updatedAt'] }),
+      this.docRepo.find({
+        where: { blockId },
+        select: ['id', 'screen', 'title', 'status', 'synced', 'position', 'createdAt', 'updatedAt'],
+        order: { createdAt: 'ASC' },
+      }),
     ]);
+    const docScreens = new Set(docs.map((d) => d.screen));
     const screenOf = (e: Exercise) => {
       const sc = (e.settings as { screen?: unknown } | null)?.screen;
-      return typeof sc === 'string' ? sc : null;
+      if (typeof sc === 'string') return sc;
+      // Eski mashq muharrirda chala saqlangan: hujjat kaliti `ex-<id>`, mashqda kalit hali yo'q
+      return docScreens.has(`ex-${e.id}`) ? `ex-${e.id}` : null;
     };
     const screens = new Set(exercises.map(screenOf).filter(Boolean));
     return {
@@ -345,6 +352,7 @@ export class BlocksService {
         title: d.title,
         status: d.status,
         synced: d.synced,
+        position: d.position ?? null,
         updatedAt: d.updatedAt,
         orphan: !screens.has(d.screen),
       })),
@@ -527,6 +535,7 @@ export class BlocksService {
     const grammar = await this.grammarRepo.findOne({ where: { id: blockId, lessonId } });
     if (grammar) {
       await this.exerciseRepo.delete({ ownerBlockType: StudentAnswerBlockType.grammar, ownerBlockId: blockId });
+      await this.docRepo.delete({ blockId });
       await this.grammarRepo.remove(grammar);
       return { message: "O'chirildi" };
     }
@@ -534,6 +543,7 @@ export class BlocksService {
     const reading = await this.readingRepo.findOne({ where: { id: blockId, lessonId } });
     if (reading) {
       await this.exerciseRepo.delete({ ownerBlockType: StudentAnswerBlockType.reading, ownerBlockId: blockId });
+      await this.docRepo.delete({ blockId });
       await this.readingRepo.remove(reading);
       return { message: "O'chirildi" };
     }
@@ -541,6 +551,7 @@ export class BlocksService {
     const listening = await this.listeningRepo.findOne({ where: { id: blockId, lessonId } });
     if (listening) {
       await this.exerciseRepo.delete({ ownerBlockType: StudentAnswerBlockType.listening, ownerBlockId: blockId });
+      await this.docRepo.delete({ blockId });
       await this.listeningRepo.remove(listening);
       return { message: "O'chirildi" };
     }
@@ -569,6 +580,7 @@ export class BlocksService {
     const quiz = await this.quizRepo.findOne({ where: { id: blockId, lessonId } });
     if (quiz) {
       await this.exerciseRepo.delete({ ownerBlockType: StudentAnswerBlockType.quiz, ownerBlockId: blockId });
+      await this.docRepo.delete({ blockId });
       await this.quizRepo.remove(quiz);
       return { message: "O'chirildi" };
     }
@@ -1074,7 +1086,16 @@ export class BlocksService {
     await this.requireOwner(lessonId, blockId);
     const ex = await this.exerciseRepo.findOne({ where: { id: exerciseId, ownerBlockId: blockId } });
     if (!ex) throw new NotFoundException('Mashq topilmadi');
+    const screen = (ex.settings as { screen?: unknown } | null)?.screen;
     await this.exerciseRepo.remove(ex);
+    // Faylning oxirgi mashqi o'chsa hujjati ham o'chadi — aks holda ro'yxatga «chala qoralama» bo'lib qaytardi
+    const key = typeof screen === 'string' ? screen : `ex-${exerciseId}`;
+    const left = await this.exerciseRepo
+      .createQueryBuilder('e')
+      .where('e.owner_block_id = :blockId', { blockId })
+      .andWhere("e.settings->>'screen' = :key", { key })
+      .getCount();
+    if (!left) await this.docRepo.delete({ blockId, screen: key });
     return { message: "O'chirildi" };
   }
 

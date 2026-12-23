@@ -7,6 +7,7 @@ import { LESSON_BLOCKS_CACHE } from 'src/modules/lessons/lessons.service';
 import { BlocksService } from './blocks.service';
 
 const SCREEN_RE = /^[A-Za-z0-9_:.-]{1,80}$/;
+const LEGACY_SCREEN_RE = /^ex-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 const MAX_DOC_BYTES = 2_000_000;
 const isStatus = (v: unknown): v is ExerciseStatus => v === 'draft' || v === 'published';
 
@@ -32,6 +33,7 @@ export class ExerciseDocumentsService {
       title: d.title,
       status: d.status,
       synced: d.synced,
+      position: d.position ?? null,
       updatedAt: d.updatedAt,
       ...(withDoc ? { doc: d.doc } : {}),
     };
@@ -72,13 +74,51 @@ export class ExerciseDocumentsService {
     return this.map(d);
   }
 
-  /** Ekran mashqlari (settings.screen) */
+  /** Ekran mashqlari: `settings.screen`; kaliti hali yozilmagan eski mashq — hujjat kaliti `ex-<id>` bo'yicha */
   private screenExercises(blockId: string, screen: string) {
+    const legacyId = LEGACY_SCREEN_RE.exec(screen)?.[1] ?? null;
     return this.exerciseRepo
       .createQueryBuilder('e')
       .where('e.owner_block_id = :blockId', { blockId })
-      .andWhere("e.settings->>'screen' = :screen", { screen })
+      .andWhere(
+        legacyId
+          ? "(e.settings->>'screen' = :screen OR (e.id = :legacyId AND e.settings->>'screen' IS NULL))"
+          : "e.settings->>'screen' = :screen",
+        { screen, legacyId },
+      )
       .getMany();
+  }
+
+  /**
+   * Dars ro'yxati tartibi bitta so'rovda: mashqlar, Grammar `layout` va mashqi yo'q qoralamalar o'rni.
+   * `documents` da kelmagan hujjatlarning o'rni tozalanadi — ular endi mashqlar tartibida turadi.
+   */
+  async saveOrder(
+    lessonId: string,
+    blockId: string,
+    body: { exerciseIds?: unknown; layout?: unknown; documents?: unknown },
+  ) {
+    const owner = await this.blocks.requireOwner(lessonId, blockId);
+    const { exerciseIds, layout, documents } = body ?? {};
+    const okIds = Array.isArray(exerciseIds) && exerciseIds.length <= 500 && exerciseIds.every((x) => typeof x === 'string');
+    const okDocs =
+      Array.isArray(documents) &&
+      documents.length <= 500 &&
+      documents.every((d) => d && SCREEN_RE.test(d.screen ?? '') && Number.isInteger(d.position) && d.position >= 0 && d.position <= 1000);
+    if (!okIds || !okDocs) throw new BadRequestException("Tartib noto'g'ri");
+
+    if (owner.type === 'grammar' && Array.isArray(layout)) await this.blocks.updateGrammarLayout(lessonId, blockId, layout);
+    if (exerciseIds.length) await this.blocks.reorderExercises(lessonId, blockId, exerciseIds);
+    const pos = new Map<string, number>(documents.map((d) => [d.screen, d.position]));
+    const docs = await this.docRepo.find({ where: { blockId }, select: ['id', 'screen', 'position'] });
+    for (const d of docs) {
+      const next = pos.get(d.screen) ?? null;
+      // Xom SQL: `updated_at` o'zgarmasin — ro'yxatda «oxirgi saqlangan» vaqti ko'rsatiladi
+      if (next !== (d.position ?? null)) {
+        await this.docRepo.query('UPDATE "exercise_documents" SET "position" = $1 WHERE "id" = $2', [next, d.id]);
+      }
+    }
+    return { message: 'Tartib saqlandi' };
   }
 
   /**
@@ -117,10 +157,16 @@ export class ExerciseDocumentsService {
     return { status, exerciseIds: exercises.map((e) => e.id), screen: doc?.screen ?? body.screen ?? null };
   }
 
+  /** Faylni o'chirish: hujjat va undan yig'ilgan mashqlar birga */
   async remove(lessonId: string, blockId: string, screen: string) {
     await this.blocks.requireOwner(lessonId, blockId);
     this.checkScreen(screen);
-    await this.docRepo.delete({ blockId, screen });
-    return { ok: true };
+    const ids = (await this.screenExercises(blockId, screen)).map((e) => e.id);
+    await this.docRepo.manager.transaction(async (m) => {
+      if (ids.length) await m.delete(Exercise, { id: In(ids), ownerBlockId: blockId });
+      await m.delete(ExerciseDocument, { blockId, screen });
+    });
+    LESSON_BLOCKS_CACHE.delete(lessonId);
+    return { ok: true, exerciseIds: ids };
   }
 }

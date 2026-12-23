@@ -80,6 +80,9 @@ export default class Application {
         validationError: { target: false, value: false },
       }),
     );
+    // Node standarti — 5 daqiqa: sekin internetda fayl yuklash yarim yo'lda 408 bilan uzilardi (2026-12-23).
+    // Sarlavhalar uchun alohida chegara (headersTimeout, 60 s) o'z joyida qoladi.
+    app.getHttpServer().requestTimeout = 60 * 60 * 1000;
     // '0.0.0.0' — barcha tarmoq interfeyslarini tinglaydi, ya'ni backendga
     // faqat localhost emas, LAN IP (masalan http://10.182.47.196:2003) orqali
     // ham ulanish mumkin. Haqiqiy telefonda Expo Go bilan test qilish uchun kerak.

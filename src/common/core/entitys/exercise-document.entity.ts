@@ -34,6 +34,13 @@ export class ExerciseDocument extends BaseEntity {
   @Column({ type: 'boolean', name: 'synced', default: true })
   synced: boolean;
 
+  /**
+   * Dars ro'yxatidagi o'rni (2026-12-23): hali mashqi yo'q qoralama ham sudraladi. Qiymat — butun ro'yxatdagi indeks;
+   * null — mashqlar tartibi bo'yicha (mashqi yo'q bo'lsa — oxirida).
+   */
+  @Column({ type: 'int', name: 'position', nullable: true })
+  position: number | null;
+
   @Column({ type: 'uuid', name: 'updated_by', nullable: true })
   updatedBy: string | null;
 }
